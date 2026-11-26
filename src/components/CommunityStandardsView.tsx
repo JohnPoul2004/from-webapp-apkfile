@@ -394,10 +394,6 @@ export const CommunityStandardsView: React.FC<CommunityStandardsViewProps> = ({ 
           <ShieldAlert size={280} />
         </div>
         <div className="relative z-10 space-y-3 max-w-3xl">
-          <div className="inline-flex items-center gap-2 px-3 py-1 bg-white/10 dark:bg-zinc-800/80 backdrop-blur-md rounded-full text-xs font-semibold text-zinc-200 border border-white/10">
-            <ShieldCheck size={14} className="text-emerald-400" />
-            <span>Official Platform Policy Governance</span>
-          </div>
           <h1 className="text-2xl sm:text-3xl md:text-4xl font-black tracking-tight">
             Community Standards & Safety Rules
           </h1>

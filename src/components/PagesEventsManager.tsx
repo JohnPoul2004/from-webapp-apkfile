@@ -41,7 +41,8 @@ import {
   ShoppingCart,
   CreditCard,
   Tag,
-  Truck
+  Truck,
+  ArrowLeft
 } from 'lucide-react';
 import { User as FirebaseUser } from 'firebase/auth';
 import {
@@ -63,8 +64,8 @@ import { getVideoThumbnail } from '../utils/videoHelper';
 import { logActivity } from '../utils/activityLogger';
 import { HighlightText } from './HighlightText';
 import ItemDetailModal from './ItemDetailModal';
-import { TagInput } from './TagInput';
 import { getTagStyle } from '../utils/tagHelper';
+import { ItemCardSkeletonGrid } from './ItemCard';
 
 
 interface PagesEventsManagerProps {
@@ -114,29 +115,46 @@ export function ViewShoppingModal({
   }, [product.pricing]);
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center p-3 sm:p-4 bg-black/60 backdrop-blur-xs overflow-y-auto">
-      <div className="relative w-full max-w-lg bg-white dark:bg-zinc-900 rounded-3xl shadow-2xl border border-zinc-200 dark:border-zinc-800 overflow-hidden my-6 flex flex-col max-h-[92vh]">
-        {/* Header */}
-        <div className="p-4 sm:p-5 border-b border-zinc-100 dark:border-zinc-800 flex items-center justify-between shrink-0">
-          <div className="flex items-center gap-2">
-            <span className="px-2 py-0.5 rounded-full bg-emerald-50 dark:bg-emerald-950/40 text-emerald-700 dark:text-emerald-400 text-[10px] font-black uppercase tracking-wider border border-emerald-200 dark:border-emerald-800">
-              Shopping Product
-            </span>
-            <span className="text-xs text-zinc-400 font-bold">• 1:1 Square</span>
-          </div>
+    <div className="fixed inset-0 z-50 bg-zinc-50 dark:bg-zinc-950 flex flex-col w-full h-full min-h-0 overflow-hidden animate-in fade-in duration-150">
+      {/* Header - Full Section */}
+      <div className="w-full bg-white dark:bg-zinc-900 border-b border-zinc-200/90 dark:border-zinc-800 px-4 sm:px-6 lg:px-8 py-3.5 flex items-center justify-between gap-3 shrink-0 shadow-2xs">
+        <div className="flex items-center gap-3 min-w-0">
           <button
             type="button"
             onClick={onClose}
-            className="p-1.5 rounded-xl text-zinc-400 hover:text-zinc-700 dark:hover:text-zinc-200 hover:bg-zinc-100 dark:hover:bg-zinc-800 transition-colors cursor-pointer"
+            className="p-2 sm:px-2.5 sm:py-2 rounded-xl bg-zinc-100 dark:bg-zinc-800 hover:bg-zinc-200 dark:hover:bg-zinc-700 text-zinc-700 dark:text-zinc-200 text-xs font-black flex items-center justify-center transition-all cursor-pointer shadow-2xs active:scale-98 shrink-0"
+            title="Back to Shopping"
+            aria-label="Back to Shopping"
           >
-            <X size={18} />
+            <ArrowLeft size={16} className="stroke-[2.5]" />
           </button>
+          <div className="min-w-0">
+            <div className="flex items-center gap-2">
+              <span className="px-2 py-0.5 rounded-full bg-emerald-50 dark:bg-emerald-950/40 text-emerald-700 dark:text-emerald-400 text-[10px] font-black uppercase tracking-wider border border-emerald-200 dark:border-emerald-800">
+                Shopping Product
+              </span>
+              <span className="text-xs text-zinc-400 font-bold hidden sm:inline">• 1:1 Square</span>
+            </div>
+            <h1 className="font-extrabold text-sm sm:text-base md:text-lg text-zinc-900 dark:text-zinc-50 truncate max-w-[240px] sm:max-w-md md:max-w-xl">
+              {product.title}
+            </h1>
+          </div>
         </div>
+        <button
+          type="button"
+          onClick={onClose}
+          className="p-2 text-zinc-400 hover:text-zinc-700 dark:hover:text-zinc-200 hover:bg-zinc-100 dark:hover:bg-zinc-800 rounded-xl transition-colors cursor-pointer shrink-0 min-h-[36px] min-w-[36px] flex items-center justify-center"
+          aria-label="Close"
+        >
+          <X size={18} />
+        </button>
+      </div>
 
-        {/* Modal Body */}
-        <div className="flex-1 overflow-y-auto p-4 sm:p-6 space-y-5">
+      {/* Full Section Body */}
+      <div className="flex-1 w-full overflow-y-auto min-h-0 bg-zinc-50/60 dark:bg-zinc-950">
+        <div className="max-w-2xl lg:max-w-3xl mx-auto p-4 sm:p-6 lg:p-8 space-y-6">
           {/* 1:1 PHOTO */}
-          <div className="w-full max-w-[280px] mx-auto aspect-square rounded-2xl overflow-hidden bg-zinc-100 dark:bg-zinc-800 border border-zinc-200/80 dark:border-zinc-700 shadow-md">
+          <div className="w-full max-w-[360px] mx-auto aspect-square rounded-2xl sm:rounded-3xl overflow-hidden bg-zinc-100 dark:bg-zinc-800 border border-zinc-200/80 dark:border-zinc-700 shadow-md">
             <img
               src={product.photo || DEFAULT_PRODUCT_PHOTO}
               alt={product.title}
@@ -148,18 +166,18 @@ export function ViewShoppingModal({
           </div>
 
           {/* TITLE & PRICING */}
-          <div className="space-y-2">
+          <div className="space-y-2 bg-white dark:bg-zinc-900 p-5 rounded-2xl border border-zinc-200/80 dark:border-zinc-800 shadow-2xs">
             <div className="flex flex-col sm:flex-row sm:items-baseline justify-between gap-2">
-              <h3 className="text-lg sm:text-xl font-black text-zinc-900 dark:text-zinc-50 leading-snug">
+              <h3 className="text-lg sm:text-2xl font-black text-zinc-900 dark:text-zinc-50 leading-snug">
                 {product.title}
               </h3>
-              <div className="text-2xl font-black text-emerald-600 dark:text-emerald-400 shrink-0">
+              <div className="text-2xl sm:text-3xl font-black text-emerald-600 dark:text-emerald-400 shrink-0">
                 {formattedPrice}
               </div>
             </div>
 
             {/* Badges */}
-            <div className="flex flex-wrap items-center gap-1.5">
+            <div className="flex flex-wrap items-center gap-1.5 pt-1">
               {product.tag && (
                 <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-lg bg-zinc-100 dark:bg-zinc-800 text-xs font-bold text-zinc-600 dark:text-zinc-400">
                   <Tag size={11} />
@@ -188,25 +206,25 @@ export function ViewShoppingModal({
           </div>
 
           {/* DESCRIPTION */}
-          <div className="space-y-1.5">
+          <div className="space-y-1.5 bg-white dark:bg-zinc-900 p-5 rounded-2xl border border-zinc-200/80 dark:border-zinc-800 shadow-2xs">
             <h5 className="text-xs font-bold text-zinc-500 uppercase tracking-wider">
               Description
             </h5>
-            <div className="p-3.5 rounded-2xl bg-zinc-50 dark:bg-zinc-800/60 border border-zinc-200/80 dark:border-zinc-700 text-xs sm:text-sm text-zinc-700 dark:text-zinc-300 leading-relaxed whitespace-pre-line">
+            <div className="p-3.5 rounded-xl bg-zinc-50 dark:bg-zinc-800/60 border border-zinc-200/80 dark:border-zinc-700 text-xs sm:text-sm text-zinc-700 dark:text-zinc-300 leading-relaxed whitespace-pre-line">
               {product.description || 'No description provided.'}
             </div>
           </div>
 
           {/* QUANTITY SELECTOR */}
-          <div className="flex items-center justify-between p-3 rounded-2xl bg-zinc-50 dark:bg-zinc-800/60 border border-zinc-200/80 dark:border-zinc-700">
+          <div className="flex items-center justify-between p-4 rounded-2xl bg-white dark:bg-zinc-900 border border-zinc-200/80 dark:border-zinc-800 shadow-2xs">
             <span className="text-xs font-bold text-zinc-800 dark:text-zinc-200">
               Quantity
             </span>
-            <div className="flex items-center gap-2 bg-white dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-700 rounded-xl p-1">
+            <div className="flex items-center gap-2 bg-zinc-100 dark:bg-zinc-800 border border-zinc-200 dark:border-zinc-700 rounded-xl p-1">
               <button
                 type="button"
                 onClick={() => setQuantity((q) => Math.max(1, q - 1))}
-                className="w-7 h-7 flex items-center justify-center rounded-lg text-zinc-600 dark:text-zinc-400 hover:bg-zinc-100 dark:hover:bg-zinc-800 font-bold transition-colors cursor-pointer"
+                className="w-8 h-8 flex items-center justify-center rounded-lg text-zinc-600 dark:text-zinc-400 hover:bg-white dark:hover:bg-zinc-700 font-bold transition-colors cursor-pointer"
               >
                 -
               </button>
@@ -216,40 +234,40 @@ export function ViewShoppingModal({
               <button
                 type="button"
                 onClick={() => setQuantity((q) => q + 1)}
-                className="w-7 h-7 flex items-center justify-center rounded-lg text-zinc-600 dark:text-zinc-400 hover:bg-zinc-100 dark:hover:bg-zinc-800 font-bold transition-colors cursor-pointer"
+                className="w-8 h-8 flex items-center justify-center rounded-lg text-zinc-600 dark:text-zinc-400 hover:bg-white dark:hover:bg-zinc-700 font-bold transition-colors cursor-pointer"
               >
                 +
               </button>
             </div>
           </div>
-        </div>
 
-        {/* BUTTONS: "Add the Cart" + "Checkout" */}
-        <div className="p-4 sm:p-5 border-t border-zinc-100 dark:border-zinc-800 flex flex-col sm:flex-row items-center gap-2.5 bg-zinc-50/50 dark:bg-zinc-800/40 shrink-0">
-          <button
-            type="button"
-            id="btn-add-the-cart"
-            onClick={() => {
-              onAddToCart(quantity);
-              onClose();
-            }}
-            className="w-full sm:w-1/2 py-3 px-4 rounded-xl text-xs font-black text-zinc-900 dark:text-zinc-100 bg-zinc-100 dark:bg-zinc-800 hover:bg-zinc-200 dark:hover:bg-zinc-700 border border-zinc-200 dark:border-zinc-700 shadow-2xs transition-all active:scale-98 cursor-pointer flex items-center justify-center gap-2"
-          >
-            <ShoppingCart size={15} />
-            <span>Add the Cart</span>
-          </button>
+          {/* BUTTONS: "Add the Cart" + "Checkout" */}
+          <div className="p-4 sm:p-5 rounded-2xl border border-zinc-200/80 dark:border-zinc-800 bg-white dark:bg-zinc-900 flex flex-col sm:flex-row items-center gap-3 shadow-2xs">
+            <button
+              type="button"
+              id="btn-add-the-cart"
+              onClick={() => {
+                onAddToCart(quantity);
+                onClose();
+              }}
+              className="w-full sm:w-1/2 py-3 px-4 rounded-xl text-xs font-black text-zinc-900 dark:text-zinc-100 bg-zinc-100 dark:bg-zinc-800 hover:bg-zinc-200 dark:hover:bg-zinc-700 border border-zinc-200 dark:border-zinc-700 shadow-2xs transition-all active:scale-98 cursor-pointer flex items-center justify-center gap-2"
+            >
+              <ShoppingCart size={15} />
+              <span>Add the Cart</span>
+            </button>
 
-          <button
-            type="button"
-            id="btn-checkout"
-            onClick={() => {
-              onCheckout(quantity);
-            }}
-            className="w-full sm:w-1/2 py-3 px-4 rounded-xl text-xs font-black text-white bg-emerald-600 hover:bg-emerald-700 active:bg-emerald-800 shadow-xs transition-all active:scale-98 cursor-pointer flex items-center justify-center gap-2"
-          >
-            <CreditCard size={15} />
-            <span>Checkout (Require Credit Card)</span>
-          </button>
+            <button
+              type="button"
+              id="btn-checkout"
+              onClick={() => {
+                onCheckout(quantity);
+              }}
+              className="w-full sm:w-1/2 py-3 px-4 rounded-xl text-xs font-black text-white bg-emerald-600 hover:bg-emerald-700 active:bg-emerald-800 shadow-xs transition-all active:scale-98 cursor-pointer flex items-center justify-center gap-2"
+            >
+              <CreditCard size={15} />
+              <span>Checkout (Require Credit Card)</span>
+            </button>
+          </div>
         </div>
       </div>
     </div>
@@ -690,6 +708,45 @@ export default function PagesEventsManager({
     fetchDeletedItems();
   }, [type, currentUser?.uid]);
 
+  // Sync URL hash for Page Open Link and Event Open Link
+  useEffect(() => {
+    const handleHash = () => {
+      const hash = window.location.hash;
+      const prefix = isPages ? '#page=' : '#event=';
+      if (hash.startsWith(prefix)) {
+        const idOrSlug = decodeURIComponent(hash.slice(prefix.length));
+        const found = items.find(
+          (it) =>
+            it.id === idOrSlug ||
+            it.username === idOrSlug ||
+            it.pageUsername === idOrSlug ||
+            (it.title && it.title.toLowerCase().replace(/[^a-z0-9_]/g, '_').replace(/_+/g, '_').replace(/^_|_$/g, '').slice(0, 30) === idOrSlug)
+        );
+        if (found) {
+          setSelectedViewItem(found);
+        }
+      }
+    };
+    if (items.length > 0) {
+      handleHash();
+    }
+    window.addEventListener('hashchange', handleHash);
+    return () => window.removeEventListener('hashchange', handleHash);
+  }, [items, isPages]);
+
+  const handleSelectViewItem = (item: any) => {
+    setSelectedViewItem(item);
+    const slug = item.username || item.pageUsername || (item.title ? item.title.toLowerCase().replace(/[^a-z0-9_]/g, '_').replace(/_+/g, '_').replace(/^_|_$/g, '').slice(0, 30) : item.id);
+    window.history.replaceState(null, '', `${window.location.pathname}#${isPages ? 'page' : 'event'}=${encodeURIComponent(item.id || slug)}`);
+  };
+
+  const handleCloseViewItem = () => {
+    setSelectedViewItem(null);
+    if (window.location.hash.startsWith('#page=') || window.location.hash.startsWith('#event=')) {
+      window.history.replaceState(null, '', window.location.pathname);
+    }
+  };
+
   // Click outside to dismiss more menu
   useEffect(() => {
     const handleClickOutside = (e: MouseEvent) => {
@@ -855,6 +912,73 @@ export default function PagesEventsManager({
       it.creatorUsername?.toLowerCase().includes(q)
     );
   });
+
+  if (selectedViewItem) {
+    return (
+      <div className="flex-1 flex flex-col h-full min-h-0 bg-zinc-100 dark:bg-zinc-950 overflow-hidden relative">
+        <ViewItemDetailModal
+          type={type}
+          item={selectedViewItem}
+          currentUser={currentUser}
+          currentUserProfile={currentUserProfile}
+          onClose={handleCloseViewItem}
+          onEdit={() => {
+            const it = selectedViewItem;
+            setItemToEdit(it);
+            setShowCreateModal(true);
+          }}
+          onToggleReminder={() => handleToggleReminder(selectedViewItem)}
+          onOpenVisibility={() => {
+            const it = selectedViewItem;
+            setVisibilityModalItem(it);
+          }}
+          onActionNotice={onActionNotice}
+          onRefreshData={onRefreshData}
+        />
+
+        {/* CREATE / EDIT MODAL FROM DETAIL VIEW */}
+        {showCreateModal && (
+          <CreateEditItemModal
+            type={type}
+            itemToEdit={itemToEdit}
+            existingItems={items}
+            currentUser={currentUser}
+            currentUserProfile={currentUserProfile}
+            quotaCounts={quotaCounts}
+            activeTier={activeTier}
+            onSelectTier={onSelectTier}
+            onClose={() => {
+              setShowCreateModal(false);
+              setItemToEdit(null);
+            }}
+            onSuccess={(savedItem, isEdit) => {
+              setShowCreateModal(false);
+              setItemToEdit(null);
+              setSelectedViewItem(savedItem);
+              if (isEdit) {
+                setItems((prev) => prev.map((i) => (i.id === savedItem.id ? savedItem : i)));
+                if (onActionNotice) onActionNotice(`${isPages ? 'Page' : 'Event'} "${savedItem.title}" updated successfully!`);
+              } else {
+                setItems((prev) => [savedItem, ...prev]);
+                if (onActionNotice) onActionNotice(`${isPages ? 'Page' : 'Event'} "${savedItem.title}" created successfully in Firestore!`);
+              }
+              if (onRefreshData) onRefreshData();
+            }}
+          />
+        )}
+
+        {/* VISIBILITY CHANGE POPUP FROM DETAIL VIEW */}
+        {visibilityModalItem && (
+          <VisibilityChangeModal
+            type={type}
+            item={visibilityModalItem}
+            onClose={() => setVisibilityModalItem(null)}
+            onSave={(newVisibility) => handleSaveVisibility(visibilityModalItem.id, newVisibility)}
+          />
+        )}
+      </div>
+    );
+  }
 
   return (
     <div className="flex-1 flex flex-col h-full min-h-0 bg-zinc-100 dark:bg-zinc-950 overflow-hidden">
@@ -1180,43 +1304,17 @@ export default function PagesEventsManager({
                       )}
                     </div>
 
-                    {/* Action Buttons: View & Remind Me */}
-                    <div className="mt-4 pt-3 border-t border-zinc-100 dark:border-zinc-800 flex items-center gap-2">
+                    {/* Action Button: Page/Event Open Link */}
+                    <div className="mt-4 pt-3 border-t border-zinc-100 dark:border-zinc-800">
                       <button
                         type="button"
-                        id={`btn-view-${item.id}`}
-                        onClick={() => setSelectedViewItem(item)}
-                        className="flex-1 py-2 text-xs font-bold rounded-xl bg-zinc-900 dark:bg-zinc-800 hover:bg-zinc-800 dark:hover:bg-zinc-700 text-white dark:text-zinc-200 transition-all cursor-pointer flex items-center justify-center gap-1.5 shadow-2xs active:scale-98"
+                        id={`btn-open-link-${item.id}`}
+                        onClick={() => handleSelectViewItem(item)}
+                        className="w-full py-2 text-xs font-black rounded-xl bg-gradient-to-r from-indigo-600 to-indigo-700 hover:from-indigo-500 hover:to-indigo-600 text-white transition-all cursor-pointer flex items-center justify-center gap-1.5 shadow-sm active:scale-98"
                       >
-                        <Eye size={14} />
-                        <span>View {isPages ? 'Page' : 'Event'}</span>
+                        <ExternalLink size={13} className="stroke-[2.5]" />
+                        <span>{isPages ? 'Page Open Link' : 'Event Open Link'}</span>
                       </button>
-
-                      {isEvent && (
-                        <button
-                          type="button"
-                          id={`btn-remind-${item.id}`}
-                          onClick={() => handleToggleReminder(item)}
-                          className={`px-3 py-2 text-xs font-bold rounded-xl border transition-all cursor-pointer flex items-center gap-1.5 active:scale-98 ${
-                            item.isReminded
-                              ? 'bg-amber-500 text-zinc-950 border-amber-600 font-extrabold shadow-2xs'
-                              : 'bg-white dark:bg-zinc-800 hover:bg-zinc-50 dark:hover:bg-zinc-700 text-zinc-700 dark:text-zinc-300 border-zinc-200 dark:border-zinc-700 shadow-2xs'
-                          }`}
-                          title={item.isReminded ? 'Reminder set' : 'Remind me of this event'}
-                        >
-                          {item.isReminded ? (
-                            <>
-                              <BellRing size={14} className="text-zinc-950 animate-bounce" />
-                              <span>Reminded</span>
-                            </>
-                          ) : (
-                            <>
-                              <Bell size={14} />
-                              <span>Remind Me</span>
-                            </>
-                          )}
-                        </button>
-                      )}
                     </div>
                   </div>
                 </motion.div>
@@ -1263,30 +1361,6 @@ export default function PagesEventsManager({
           item={visibilityModalItem}
           onClose={() => setVisibilityModalItem(null)}
           onSave={(newVisibility) => handleSaveVisibility(visibilityModalItem.id, newVisibility)}
-        />
-      )}
-
-      {/* VIEW PAGE / EVENT MODAL WITH CONTENT TABS */}
-      {selectedViewItem && (
-        <ViewItemDetailModal
-          type={type}
-          item={selectedViewItem}
-          currentUser={currentUser}
-          currentUserProfile={currentUserProfile}
-          onClose={() => setSelectedViewItem(null)}
-          onEdit={() => {
-            const it = selectedViewItem;
-            setSelectedViewItem(null);
-            setItemToEdit(it);
-            setShowCreateModal(true);
-          }}
-          onToggleReminder={() => handleToggleReminder(selectedViewItem)}
-          onOpenVisibility={() => {
-            const it = selectedViewItem;
-            setVisibilityModalItem(it);
-          }}
-          onActionNotice={onActionNotice}
-          onRefreshData={onRefreshData}
         />
       )}
 
@@ -1543,7 +1617,7 @@ function CreateEditItemModal({
           second: '2-digit',
           hour12: true
         });
-        setError(`Quota Limit Exceeded. Please upgrade your plan or reset the quota on ${formattedDate} at ${formattedTime}.`);
+        setError(`Quota Limit Exceeded. Please upgrade your plan or wait for the automatic monthly reset on ${formattedDate} at ${formattedTime}.`);
         return;
       }
     }
@@ -1738,16 +1812,16 @@ function CreateEditItemModal({
             </div>
           </div>
 
-          {/* Cover Photo Upload & Selection */}
+          {/* Cover Photo / Profile Picture Upload & Selection */}
           <div className="space-y-2.5 p-3 sm:p-3.5 bg-zinc-50/80 rounded-2xl border border-zinc-200/90">
             <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
               <div className="flex items-center gap-2">
                 <label className="text-xs font-bold text-zinc-900 flex items-center gap-1.5">
                   <ImageIcon size={14} className="text-zinc-600" />
-                  <span>Cover Photo</span>
+                  <span>{isPages ? 'Profile Picture' : isProducts ? 'Product Photo' : 'Cover Photo'}</span>
                 </label>
                 <span className="text-[10px] font-semibold text-zinc-400">
-                  {isPages ? '1200x480' : '1200x600'}
+                  {isPages ? '1:1 or 400x400' : isProducts ? '1:1 Square' : '1200x600'}
                 </span>
               </div>
 
@@ -1824,14 +1898,14 @@ function CreateEditItemModal({
                     <div className="relative group">
                       <img
                         src={coverPhoto}
-                        alt="Product Preview"
+                        alt={isPages ? 'Profile Picture Preview' : isProducts ? 'Product Preview' : 'Cover Preview'}
                         className="w-full h-64 object-cover"
                       />
                       <div className="absolute inset-0 bg-gradient-to-t from-black/70 via-black/20 to-transparent flex flex-col justify-between p-3">
                         <div className="flex items-center justify-between">
                           <span className="px-2 py-0.5 rounded-md text-[10px] font-black uppercase tracking-wider bg-black/60 text-white backdrop-blur-xs flex items-center gap-1">
                             <CheckCircle2 size={11} className="text-emerald-400" />
-                            <span>Product Photo Ready</span>
+                            <span>{isPages ? 'Profile Picture Ready' : isProducts ? 'Product Photo Ready' : 'Cover Photo Ready'}</span>
                           </span>
                           <div className="flex items-center gap-1.5">
                             <button
@@ -1853,7 +1927,7 @@ function CreateEditItemModal({
                           </div>
                         </div>
                         <div className="text-white text-[11px] font-medium truncate drop-shadow-sm">
-                          {coverFileName || 'Product Image'} &bull; 1:1 Aspect Ratio
+                          {coverFileName || (isPages ? 'Profile Picture' : isProducts ? 'Product Image' : 'Cover Image')} &bull; {isPages || isProducts ? '1:1 Aspect Ratio' : '16:9 Aspect Ratio'}
                         </div>
                       </div>
                     </div>
@@ -1866,10 +1940,10 @@ function CreateEditItemModal({
                         <UploadCloud size={22} />
                       </div>
                       <p className="text-xs font-bold text-zinc-800">
-                        Click to upload or drag & drop product photo
+                        Click to upload or drag & drop {isPages ? 'profile picture' : isProducts ? 'product photo' : 'cover photo'}
                       </p>
                       <p className="text-[11px] text-zinc-400 mt-1">
-                        Recommended 1:1 aspect ratio. PNG, JPG, WebP, GIF up to 10MB
+                        Recommended {isPages || isProducts ? '1:1' : '16:9'} aspect ratio. PNG, JPG, WebP, GIF up to 10MB
                       </p>
                     </div>
                   )}
@@ -2228,15 +2302,6 @@ function CreateEditItemModal({
             />
           </div>
 
-          {/* Tags / Labels */}
-          <div className="p-3.5 rounded-2xl bg-zinc-50 border border-zinc-200">
-            <TagInput
-              tags={tags}
-              onChange={setTags}
-              maxTags={QUOTA_TIERS[activeTier || 'Free']?.limits.tags ?? 20}
-            />
-          </div>
-
           {error && (
             <div className="p-3 rounded-xl bg-rose-50 border border-rose-200 text-rose-800 text-xs font-semibold flex items-center justify-between gap-2.5">
               <div className="flex items-center gap-2 flex-1 min-w-0">
@@ -2530,6 +2595,7 @@ function ViewItemDetailModal({
     quantity: number;
   } | null>(null);
   const [showFullDescription, setShowFullDescription] = useState(false);
+  const [showMoreNavMenu, setShowMoreNavMenu] = useState(false);
   const [currentTime, setCurrentTime] = useState(() => Date.now());
 
   // Countdown timer tick effect for Events
@@ -2651,6 +2717,9 @@ function ViewItemDetailModal({
     const handleClickOutside = (e: MouseEvent) => {
       if (!(e.target as HTMLElement).closest('.card-more-menu-container')) {
         setActiveMediaMenuId(null);
+      }
+      if (!(e.target as HTMLElement).closest('.nav-more-menu-container')) {
+        setShowMoreNavMenu(false);
       }
     };
     document.addEventListener('mousedown', handleClickOutside);
@@ -2779,102 +2848,89 @@ function ViewItemDetailModal({
     setIsDeletingMedia(false);
   };
 
-  const isPublished = item.visibility === 'Published' || item.visibility === 'Public';
-
   return (
-    <div className="fixed inset-0 z-50 bg-black/60 backdrop-blur-xs flex items-center justify-center p-2.5 sm:p-4 md:p-6 overflow-y-auto animate-in fade-in duration-150">
-      <div className="bg-white rounded-2xl sm:rounded-3xl max-w-4xl w-full shadow-2xl border border-zinc-200 overflow-hidden flex flex-col max-h-[94vh] sm:max-h-[92vh] my-auto">
-        {/* Modal Header Cover */}
-        <div className="relative h-44 sm:h-56 md:h-64 bg-zinc-900 shrink-0">
-          <img
-            src={
-              item.coverPhoto ||
-              'https://images.unsplash.com/photo-1618005182384-a83a8bd57fbe?w=800&auto=format&fit=crop&q=60'
-            }
-            alt={item.title}
-            className="w-full h-full object-cover"
-          />
-          <div className="absolute inset-0 bg-gradient-to-t from-black/85 via-black/30 to-transparent" />
-
-          {/* Close Button */}
+    <div className="flex-1 flex flex-col h-full min-h-0 bg-zinc-100 dark:bg-zinc-950 overflow-y-auto animate-in fade-in duration-150">
+      {/* Top Navigation Header Bar */}
+      <div className="bg-white dark:bg-zinc-900 border-b border-zinc-200/90 dark:border-zinc-800 px-4 sm:px-6 py-3.5 flex items-center justify-between gap-3 shrink-0">
+        <div className="flex items-center gap-3 min-w-0">
           <button
             type="button"
             onClick={onClose}
-            className="absolute top-3 right-3 sm:top-4 sm:right-4 p-2 rounded-full bg-black/60 hover:bg-black/80 text-white backdrop-blur-md transition-colors cursor-pointer min-w-[38px] min-h-[38px] flex items-center justify-center z-10"
-            aria-label="Close modal"
+            className="p-2 sm:px-2.5 sm:py-2 rounded-xl bg-zinc-100 dark:bg-zinc-800 hover:bg-zinc-200 dark:hover:bg-zinc-700 text-zinc-700 dark:text-zinc-200 text-xs font-black flex items-center justify-center transition-all cursor-pointer shadow-2xs active:scale-98 shrink-0"
+            title={`Back to All ${isPages ? 'Pages' : 'Events'}`}
+            aria-label={`Back to All ${isPages ? 'Pages' : 'Events'}`}
           >
-            <X size={18} />
+            <ArrowLeft size={16} className="stroke-[2.5]" />
           </button>
 
-          {/* Cover Overlay Info */}
-          <div className="absolute bottom-3 sm:bottom-4 left-3 right-3 sm:left-6 sm:right-6 text-white flex flex-col sm:flex-row sm:items-end justify-between gap-2.5 sm:gap-3">
-            <div className="space-y-1 sm:space-y-1.5 max-w-xl">
-              <div className="flex items-center gap-2 flex-wrap">
-                <button
-                  type="button"
-                  onClick={onOpenVisibility}
-                  className={`px-2.5 py-0.5 rounded-full text-[10px] font-black uppercase tracking-wider backdrop-blur-md flex items-center gap-1.5 shadow-2xs ${
-                    isPublished ? 'bg-emerald-600/90 text-white' : 'bg-zinc-800/90 text-zinc-200'
-                  }`}
-                >
-                  {isPublished ? <Globe size={11} /> : <Lock size={11} />}
-                  <span>{item.visibility || (isPages ? 'Published' : 'Public')}</span>
-                </button>
+          <h1 className="font-extrabold text-sm sm:text-base md:text-lg text-zinc-900 dark:text-zinc-100 truncate max-w-[280px] sm:max-w-[550px]">
+            {item.title}
+          </h1>
+        </div>
 
-                <span className="px-2.5 py-0.5 rounded-full text-[10px] font-black tracking-wider bg-black/60 text-indigo-300 border border-indigo-400/40 backdrop-blur-md flex items-center gap-1 shadow-2xs">
-                  <AtSign size={10} />
-                  <span>
-                    {item.username ||
-                      item.pageUsername ||
-                      (item.title
-                        ? item.title.toLowerCase().replace(/[^a-z0-9_]/g, '_').replace(/_+/g, '_').replace(/^_|_$/g, '').slice(0, 30)
-                        : 'page')}
-                  </span>
-                </span>
+        {/* More Icon Menu in Navigation Header */}
+        <div className="relative nav-more-menu-container shrink-0">
+          <button
+            type="button"
+            onClick={() => setShowMoreNavMenu((prev) => !prev)}
+            className="p-2 rounded-xl bg-zinc-100 dark:bg-zinc-800 hover:bg-zinc-200 dark:hover:bg-zinc-700 text-zinc-700 dark:text-zinc-200 transition-all cursor-pointer shadow-2xs active:scale-98 flex items-center justify-center min-w-[36px] min-h-[36px]"
+            title="More options"
+            aria-label="More options"
+          >
+            <MoreVertical size={16} />
+          </button>
 
-                {item.creatorUsername && (
-                  <span className="px-2.5 py-0.5 rounded-full text-[10px] font-semibold bg-black/50 text-zinc-300 backdrop-blur-md">
-                    by @{item.creatorUsername.replace(/^@/, '')}
-                  </span>
-                )}
-              </div>
-
-              <h2 className="text-lg sm:text-2xl font-black leading-snug drop-shadow-sm line-clamp-2">
-                {item.title}
-              </h2>
-            </div>
-
-            {/* Quick Actions */}
-            <div className="flex items-center gap-2 shrink-0 flex-wrap sm:flex-nowrap">
+          {showMoreNavMenu && (
+            <div className="absolute right-0 top-full mt-1.5 w-44 bg-white dark:bg-zinc-900 rounded-2xl shadow-xl border border-zinc-200/80 dark:border-zinc-800 py-1.5 z-50 animate-in fade-in zoom-in-95 duration-100">
               <button
                 type="button"
-                onClick={onEdit}
-                className="px-3 py-1.5 rounded-xl bg-white text-zinc-900 text-xs font-bold shadow-md hover:bg-zinc-100 flex items-center gap-1.5 cursor-pointer min-h-[34px]"
+                onClick={() => {
+                  setShowMoreNavMenu(false);
+                  onEdit();
+                }}
+                className="w-full px-3.5 py-2 text-xs font-bold text-zinc-700 dark:text-zinc-200 hover:bg-zinc-100 dark:hover:bg-zinc-800 flex items-center gap-2.5 transition-colors cursor-pointer text-left"
               >
-                <Edit size={13} />
-                <span>Edit</span>
+                <Edit size={14} className="text-indigo-600 dark:text-indigo-400" />
+                <span>Edit {isPages ? 'Page' : 'Event'}</span>
               </button>
 
               {!isPages && (
                 <button
                   type="button"
-                  onClick={onToggleReminder}
-                  className={`px-3 py-1.5 rounded-xl text-xs font-bold shadow-md flex items-center gap-1.5 cursor-pointer min-h-[34px] ${
-                    item.isReminded
-                      ? 'bg-amber-500 text-zinc-950 font-black'
-                      : 'bg-black/60 text-white hover:bg-black/80 backdrop-blur-md'
-                  }`}
+                  onClick={() => {
+                    setShowMoreNavMenu(false);
+                    onToggleReminder();
+                  }}
+                  className="w-full px-3.5 py-2 text-xs font-bold text-zinc-700 dark:text-zinc-200 hover:bg-zinc-100 dark:hover:bg-zinc-800 flex items-center gap-2.5 transition-colors cursor-pointer text-left"
                 >
-                  {item.isReminded ? <BellRing size={13} /> : <Bell size={13} />}
+                  {item.isReminded ? (
+                    <BellRing size={14} className="text-amber-500 dark:text-amber-400 shrink-0" />
+                  ) : (
+                    <Bell size={14} className="text-zinc-500 dark:text-zinc-400 shrink-0" />
+                  )}
                   <span>{item.isReminded ? 'Reminded' : 'Remind Me'}</span>
                 </button>
               )}
             </div>
-          </div>
+          )}
         </div>
+      </div>
 
-        {/* Modal Description & Schedule Details */}
-        <div className="p-3.5 sm:p-6 border-b border-zinc-200/80 bg-zinc-50/50 shrink-0">
+      {/* Hero Cover Banner */}
+      <div className="relative w-full aspect-video bg-zinc-900 shrink-0">
+        <img
+          src={
+            item.coverPhoto ||
+            'https://images.unsplash.com/photo-1618005182384-a83a8bd57fbe?w=800&auto=format&fit=crop&q=60'
+          }
+          alt={item.title}
+          className="w-full h-full object-cover"
+        />
+        <div className="absolute inset-0 bg-gradient-to-t from-black/50 via-transparent to-black/20" />
+      </div>
+
+      {/* Modal Description & Schedule Details */}
+      <div className="p-3.5 sm:p-6 border-b border-zinc-200/80 bg-zinc-50/50 shrink-0">
           {(() => {
             const descriptionText = item.description || 'No description provided.';
             const isLongDescription = descriptionText.length > 120;
@@ -2998,8 +3054,8 @@ function ViewItemDetailModal({
         </div>
 
         {/* Content Tabs: Videos, Shorts, Showbiz News, Photos, Polls, Quiz, Shopping + Search Input in Header */}
-        <div className="px-3.5 sm:px-6 py-2.5 sm:py-3 border-b border-zinc-200 bg-white flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 shrink-0">
-          <div className="flex items-center gap-1 overflow-x-auto no-scrollbar py-0.5 -mx-1 px-1" style={{ WebkitOverflowScrolling: 'touch' }}>
+        <div className="px-3.5 sm:px-6 py-2.5 sm:py-3 border-b border-zinc-200 dark:border-zinc-800 bg-white dark:bg-zinc-900 flex flex-col md:flex-row md:items-center justify-between gap-2.5 shrink-0">
+          <div className="flex items-center gap-1 overflow-x-auto no-scrollbar py-0.5 -mx-1 px-1 touch-pan-x scroll-smooth" style={{ WebkitOverflowScrolling: 'touch', overscrollBehaviorX: 'contain' }}>
             {(['Videos', 'Shorts', 'Showbiz News', 'Photos', 'Polls', 'Quizzes', 'Shopping'] as SubTab[]).map((tab) => {
               const isActive = activeTab === tab;
               return (
@@ -3009,10 +3065,10 @@ function ViewItemDetailModal({
                   onClick={() => {
                     setActiveTab(tab);
                   }}
-                  className={`px-3 py-1.5 sm:py-2 text-xs font-bold border-b-2 transition-all cursor-pointer whitespace-nowrap flex items-center gap-1.5 min-h-[36px] ${
+                  className={`px-2.5 sm:px-3.5 py-1.5 sm:py-2 text-xs font-bold border-b-2 transition-all cursor-pointer whitespace-nowrap flex items-center gap-1.5 min-h-[36px] ${
                     isActive
-                      ? 'border-zinc-900 text-zinc-900 font-extrabold'
-                      : 'border-transparent text-zinc-500 hover:text-zinc-800'
+                      ? 'border-zinc-900 dark:border-white text-zinc-900 dark:text-white font-extrabold'
+                      : 'border-transparent text-zinc-500 dark:text-zinc-400 hover:text-zinc-800 dark:hover:text-white'
                   }`}
                 >
                   <span>{tab === 'Quizzes' ? 'Quiz' : tab}</span>
@@ -3029,7 +3085,7 @@ function ViewItemDetailModal({
                 value={searchQuery}
                 onChange={(e) => setSearchQuery(e.target.value)}
                 placeholder={`Search ${activeTab === 'Quizzes' ? 'quiz' : activeTab.toLowerCase()} by title...`}
-                className="w-full pl-8 pr-7 py-2 text-xs bg-zinc-50 border border-zinc-200 rounded-xl focus:outline-none focus:ring-2 focus:ring-zinc-900 text-zinc-900 placeholder:text-zinc-400 min-h-[38px] sm:min-h-0"
+                className="w-full pl-8 pr-7 py-2 text-xs bg-zinc-50 dark:bg-zinc-800 border border-zinc-200 dark:border-zinc-700 rounded-xl focus:outline-none focus:ring-2 focus:ring-zinc-900 dark:focus:ring-zinc-100 text-zinc-900 dark:text-white placeholder:text-zinc-400 min-h-[38px] sm:min-h-0"
               />
               <Search size={14} className="absolute left-2.5 top-1/2 -translate-y-1/2 text-zinc-400 pointer-events-none" />
               {searchQuery && (
@@ -3043,23 +3099,18 @@ function ViewItemDetailModal({
                 </button>
               )}
             </div>
-
-            <div className="text-[11px] text-zinc-400 font-medium hidden lg:block shrink-0">
-              {isPages ? (
-                <span>Linked to page: <span className="font-bold text-zinc-700">{item.title}</span></span>
-              ) : (
-                <span>Filtered by: <span className="font-bold text-zinc-700">{itemLocationValue}</span></span>
-              )}
-            </div>
           </div>
         </div>
 
         {/* Tab Items Container */}
         <div className="p-3.5 sm:p-6 overflow-y-auto flex-1 min-h-[220px]">
           {tabLoading ? (
-            <div className="h-40 flex items-center justify-center gap-2">
-              <Loader2 size={20} className="animate-spin text-zinc-400" />
-              <span className="text-xs text-zinc-500">Loading {activeTab}...</span>
+            <div className="space-y-3">
+              <div className="flex items-center gap-2 text-xs text-zinc-500">
+                <span className="w-1.5 h-1.5 rounded-full bg-amber-500 animate-pulse" />
+                <span>Loading {activeTab}...</span>
+              </div>
+              <ItemCardSkeletonGrid activeSubTab={activeTab} count={3} />
             </div>
           ) : tabItems.length === 0 ? (
             <div className="h-40 flex flex-col items-center justify-center text-center p-4 bg-zinc-50 rounded-2xl border border-dashed border-zinc-200">
@@ -3367,7 +3418,6 @@ function ViewItemDetailModal({
             </div>
           </div>
         )}
-      </div>
     </div>
   );
 }

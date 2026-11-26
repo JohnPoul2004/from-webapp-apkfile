@@ -1,5 +1,5 @@
 {
-  "name": "Blank Page",
+  "name": "DMM Media Studio - Catch Now & Broadcast Dashboard",
   "description": "Media dashboard featuring Entertainment, Replay, Coding, and News with Firestore persistence for Videos, Showbiz News, Photos, Polls, and Quizzes, rich document formatting, and media embeds.",
   "requestFramePermissions": [],
   "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]

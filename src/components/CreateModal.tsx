@@ -1,11 +1,16 @@
 import React, { useState, useEffect } from 'react';
+import { getApiUrl } from '../utils/apiConfig';
 import {
   X,
+  ArrowLeft,
   Plus,
   Trash2,
   Image as ImageIcon,
   Video,
   CheckCircle,
+  CheckCircle2,
+  XCircle,
+  Clock,
   AlertCircle,
   Loader2,
   UploadCloud,
@@ -20,11 +25,27 @@ import {
   Layers,
   Calendar,
   MapPin,
-  Sparkles
+  Sparkles,
+  Users,
+  Mail,
+  Pencil,
+  Eye,
+  Check,
+  Copy,
+  Send
 } from 'lucide-react';
 import { collection, addDoc, serverTimestamp, doc, setDoc, getDoc, getDocs } from 'firebase/firestore';
 import { db } from '../firebase';
-import { DashboardSection, SubTab, PageItem, EventItem, QuotaTierName } from '../types';
+import {
+  DashboardSection,
+  SubTab,
+  PageItem,
+  EventItem,
+  QuotaTierName,
+  CollaboratorItem,
+  CollaboratorRole,
+  CollaborationStatus
+} from '../types';
 import { QUOTA_TIERS, getQuotaResetDate, isQuotaLimitExceeded } from '../data/quotaTiers';
 import DocumentEditor from './DocumentEditor';
 import { User as FirebaseUser } from 'firebase/auth';
@@ -38,6 +59,14 @@ import {
 import { getVideoThumbnail, getVideoDomain } from '../utils/videoHelper';
 import { logActivity } from '../utils/activityLogger';
 import { TagInput } from './TagInput';
+import {
+  MAX_COLLABORATION_INVITES,
+  normalizeEmail,
+  isValidCollaboratorEmail,
+  syncItemCollaborations,
+  loadCollaborationInvitesForUser
+} from '../utils/collaborationHelper';
+import { getRelativeTime } from '../utils/dateHelper';
 
 interface OtherPhotoDraft {
   id: string;
@@ -96,7 +125,7 @@ export default function CreateModal({
 
   // Shared fields
   const [title, setTitle] = useState(itemToEdit?.title || '');
-  const [documentContent, setDocumentContent] = useState(itemToEdit?.document || '');
+  const [documentContent, setDocumentContent] = useState(itemToEdit?.document || itemToEdit?.description || '');
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState('');
 
@@ -108,6 +137,194 @@ export default function CreateModal({
   const [existingUserTags, setExistingUserTags] = useState<string[]>([]);
   const [userPagesList, setUserPagesList] = useState<PageItem[]>([]);
   const [userEventsList, setUserEventsList] = useState<EventItem[]>([]);
+
+  // Collaborations (Editor & Viewer) - No limit in Create or Edit Content Full Section
+  const targetOwnerUid = itemToEdit?._ownerUid || itemToEdit?.ownerUid || currentUser.uid;
+  const targetOwnerEmail =
+    itemToEdit?._ownerEmail || itemToEdit?.ownerEmail || currentUser.email || '';
+  const targetOwnerName =
+    itemToEdit?._ownerName ||
+    itemToEdit?.ownerName ||
+    currentUser.displayName ||
+    currentUser.email?.split('@')[0] ||
+    'Creator';
+  const isOwnerUser = !isEditing || targetOwnerUid === currentUser.uid;
+  const editingRole: 'Owner' | CollaboratorRole = isOwnerUser
+    ? 'Owner'
+    : itemToEdit?._collabRole || 'Editor';
+
+  const [collaborators, setCollaborators] = useState<CollaboratorItem[]>(() =>
+    Array.isArray(itemToEdit?.collaborators) ? itemToEdit.collaborators : []
+  );
+  const [collabEmailInput, setCollabEmailInput] = useState('');
+  const [collabRoleInput, setCollabRoleInput] = useState<CollaboratorRole>('Editor');
+  const [collabError, setCollabError] = useState('');
+  const [collabStatusFilter, setCollabStatusFilter] = useState<'All' | CollaborationStatus>('All');
+  const [copiedInviteId, setCopiedInviteId] = useState<string | null>(null);
+  const [otherPendingEmailInvitesCount, setOtherPendingEmailInvitesCount] = useState(0);
+
+  // Sync account-wide pending collaboration email invites count & live Accepted/Declined status
+  useEffect(() => {
+    let mounted = true;
+    const syncCollabResponses = async () => {
+      try {
+        const { sent } = await loadCollaborationInvitesForUser(
+          targetOwnerUid,
+          targetOwnerEmail
+        );
+        if (!mounted) return;
+
+        const otherPending = sent.filter(
+          (inv) =>
+            inv.status === 'Pending' &&
+            (!isEditing || !itemToEdit?.id || inv.itemId !== itemToEdit.id)
+        ).length;
+        setOtherPendingEmailInvitesCount(otherPending);
+
+        if (!isEditing || !itemToEdit?.id) return;
+
+        const matchingByEmail = new Map<string, { status: CollaborationStatus; respondedAt?: string }>();
+        sent.forEach((inv) => {
+          if (inv.itemId === itemToEdit.id) {
+            matchingByEmail.set(normalizeEmail(inv.collaboratorEmail), {
+              status: inv.status,
+              respondedAt: inv.respondedAt
+            });
+          }
+        });
+        if (matchingByEmail.size === 0) return;
+        setCollaborators((prev) =>
+          prev.map((c) => {
+            const live = matchingByEmail.get(normalizeEmail(c.email));
+            if (!live) return c;
+            if (live.status !== c.status || live.respondedAt !== c.respondedAt) {
+              return {
+                ...c,
+                status: live.status,
+                respondedAt: live.respondedAt || c.respondedAt
+              };
+            }
+            return c;
+          })
+        );
+      } catch {}
+    };
+
+    syncCollabResponses();
+    const onCollabsUpdated = () => {
+      syncCollabResponses();
+    };
+    window.addEventListener('collaborations_updated', onCollabsUpdated);
+    return () => {
+      mounted = false;
+      window.removeEventListener('collaborations_updated', onCollabsUpdated);
+    };
+  }, [isEditing, itemToEdit?.id, targetOwnerUid, targetOwnerEmail]);
+
+  const currentPendingEmailInvitesCount = collaborators.filter(
+    (c) => c.status === 'Pending'
+  ).length;
+  const totalPendingEmailInvitesCount =
+    otherPendingEmailInvitesCount + currentPendingEmailInvitesCount;
+  const isEmailInvitesLimitReached =
+    totalPendingEmailInvitesCount >= MAX_COLLABORATION_INVITES;
+
+  const handleAddCollaborator = () => {
+    setCollabError('');
+    if (isEmailInvitesLimitReached) {
+      setCollabError(
+        `Limit of ${MAX_COLLABORATION_INVITES} pending collaboration email invites reached. Wait for recipients to accept or decline, or remove a pending invite.`
+      );
+      return;
+    }
+
+    const cleanEmail = normalizeEmail(collabEmailInput);
+    if (!cleanEmail) {
+      setCollabError('Please enter a collaborator email address.');
+      return;
+    }
+    if (!isValidCollaboratorEmail(cleanEmail)) {
+      setCollabError('Please enter a valid email address (e.g. name@example.com).');
+      return;
+    }
+    if (targetOwnerEmail && cleanEmail === normalizeEmail(targetOwnerEmail)) {
+      setCollabError('You are already the owner of this content.');
+      return;
+    }
+    const existingCollab = collaborators.find((c) => normalizeEmail(c.email) === cleanEmail);
+    if (existingCollab) {
+      if (existingCollab.status === 'Accepted') {
+        setCollabError('This collaborator has already accepted the collaboration.');
+      } else if (existingCollab.status === 'Declined') {
+        setCollabError(
+          'This collaborator has already declined the collaboration. Click Re-invite below to invite again.'
+        );
+      } else {
+        setCollabError('This email already has a pending collaboration invite.');
+      }
+      return;
+    }
+
+    const newCollab: CollaboratorItem = {
+      id: `collab-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+      email: cleanEmail,
+      role: collabRoleInput,
+      status: 'Pending',
+      invitedAt: new Date().toISOString(),
+      invitedByUid: currentUser.uid,
+      invitedByEmail: currentUser.email || '',
+      invitedByName: currentUser.displayName || currentUser.email?.split('@')[0] || 'Creator'
+    };
+
+    setCollaborators((prev) => [...prev, newCollab]);
+    setCollabEmailInput('');
+  };
+
+  const handleChangeCollaboratorRole = (id: string, nextRole: CollaboratorRole) => {
+    setCollaborators((prev) =>
+      prev.map((c) => (c.id === id ? { ...c, role: nextRole } : c))
+    );
+  };
+
+  const handleRevokeCollaborator = (id: string) => {
+    setCollabError('');
+    const respondedAt = new Date().toISOString();
+    setCollaborators((prev) =>
+      prev.map((c) => (c.id === id ? { ...c, status: 'Declined', respondedAt } : c))
+    );
+  };
+
+  const handleResetCollaboratorPending = (id: string) => {
+    setCollabError('');
+    if (isEmailInvitesLimitReached) {
+      setCollabError(
+        `Cannot re-invite: ${MAX_COLLABORATION_INVITES} pending collaboration email invites limit reached.`
+      );
+      return;
+    }
+    setCollaborators((prev) =>
+      prev.map((c) =>
+        c.id === id
+          ? { ...c, status: 'Pending', invitedAt: new Date().toISOString(), respondedAt: undefined }
+          : c
+      )
+    );
+  };
+
+  const handleRemoveCollaborator = (id: string) => {
+    setCollabError('');
+    setCollaborators((prev) => prev.filter((c) => c.id !== id));
+  };
+
+  const handleCopyInviteSummary = (collab: CollaboratorItem) => {
+    const summaryText = `You are invited as ${collab.role} on "${
+      title.trim() || 'Untitled Content'
+    }" (${activeSection} · ${activeSubTab}) by ${targetOwnerName} (${targetOwnerEmail}). Open the app and check Collaboration Emails to Accept or Decline.`;
+    navigator.clipboard?.writeText(summaryText).then(() => {
+      setCopiedInviteId(collab.id);
+      setTimeout(() => setCopiedInviteId(null), 2000);
+    });
+  };
 
   // Load existing pages, events & user tags for dropdown selection and autocomplete
   useEffect(() => {
@@ -205,20 +422,34 @@ export default function CreateModal({
     setError('');
 
     try {
-      const response = await fetch('/api/gemini/generate-short-description', {
+      const response = await fetch(getApiUrl('/api/gemini/generate-short-description'), {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ title: item.title, model: selectedModel }),
       });
-      if (!response.ok) throw new Error('Failed to generate description');
-      const data = await response.json();
+      let data: any = null;
+      const contentType = response.headers.get('content-type') || '';
+      if (contentType.includes('application/json')) {
+        try {
+          data = await response.json();
+        } catch {
+          data = null;
+        }
+      }
+      if (!response.ok || !data) {
+        throw new Error(data?.error || 'Failed to generate description');
+      }
       
       const updated = [...otherPhotos];
       updated[index] = { ...updated[index], description: data.text };
       setOtherPhotos(updated);
     } catch (err: any) {
       setPhotoAiError(index);
-      setError(err.message || 'Error generating description');
+      let msg = err.message || 'Error generating description';
+      if (msg.includes('Unexpected token') || msg.includes('is not valid JSON') || msg.includes('<!doctype')) {
+        msg = 'The AI service is temporarily busy. Please retry in a moment.';
+      }
+      setError(msg);
     } finally {
       setIsGeneratingPhoto(null);
     }
@@ -334,7 +565,7 @@ export default function CreateModal({
           second: '2-digit',
           hour12: true
         });
-        setError(`Quota Limit Exceeded. Please upgrade your plan or reset the quota on ${formattedDate} at ${formattedTime}.`);
+        setError(`Quota Limit Exceeded. Please upgrade your plan or wait for the automatic monthly reset on ${formattedDate} at ${formattedTime}.`);
         return;
       }
     }
@@ -374,6 +605,7 @@ export default function CreateModal({
           photo: coverPhoto.trim() || 'https://images.unsplash.com/photo-1523275335684-37898b6baf30?w=800&auto=format&fit=crop&q=60',
           title: title.trim(),
           description: documentContent,
+          document: documentContent,
           pricing: pricing.trim(),
           section: activeSection,
           createdAt: serverTimestamp()
@@ -447,34 +679,41 @@ export default function CreateModal({
         };
       }
 
-      // Attach Visibility, Page Location, Event Location, and Tags
+      // Attach Visibility, Page Location, Event Location, Tags, Collaborations & Owner info
       payload.visibility = visibility;
       payload.pageLocation = pageLocation === 'None / General' ? '' : pageLocation;
       payload.eventLocation = eventLocation === 'None / General' ? '' : eventLocation;
       payload.tags = tags;
+      payload.collaborators = collaborators;
+      payload.ownerUid = targetOwnerUid;
+      payload.ownerEmail = normalizeEmail(targetOwnerEmail);
+      payload.ownerName = targetOwnerName;
 
       // Pre-optimize payload to ensure all images and data fit safely within Firestore 1MB document limit
       let safePayload = await optimizePayloadForFirestore(payload);
 
       let savedCloud = false;
+      let savedItemId: string = isEditing ? itemToEdit.id : '';
       const targetPath = isEditing
-        ? `users/${currentUser.uid}/${colName}/${itemToEdit.id}`
-        : `users/${currentUser.uid}/${colName}`;
+        ? `users/${targetOwnerUid}/${colName}/${itemToEdit.id}`
+        : `users/${targetOwnerUid}/${colName}`;
 
       try {
         if (isEditing) {
-          const docRef = doc(db, 'users', currentUser.uid, colName, itemToEdit.id);
+          const docRef = doc(db, 'users', targetOwnerUid, colName, itemToEdit.id);
           await setDoc(docRef, { ...safePayload, updatedAt: serverTimestamp() }, { merge: true });
           savedCloud = true;
-          saveLocalItem(currentUser.uid, colName, {
+          savedItemId = itemToEdit.id;
+          saveLocalItem(targetOwnerUid, colName, {
             ...itemToEdit,
             ...safePayload,
             updatedAt: new Date().toISOString()
           });
         } else {
-          const colRef = collection(db, 'users', currentUser.uid, colName);
-          await addDoc(colRef, safePayload);
+          const colRef = collection(db, 'users', targetOwnerUid, colName);
+          const createdRef = await addDoc(colRef, safePayload);
           savedCloud = true;
+          savedItemId = createdRef.id;
         }
       } catch (cloudErr: any) {
         // If error is size limit, attempt emergency ultra-compression
@@ -502,18 +741,20 @@ export default function CreateModal({
             }
 
             if (isEditing) {
-              const docRef = doc(db, 'users', currentUser.uid, colName, itemToEdit.id);
+              const docRef = doc(db, 'users', targetOwnerUid, colName, itemToEdit.id);
               await setDoc(docRef, { ...safePayload, updatedAt: serverTimestamp() }, { merge: true });
               savedCloud = true;
-              saveLocalItem(currentUser.uid, colName, {
+              savedItemId = itemToEdit.id;
+              saveLocalItem(targetOwnerUid, colName, {
                 ...itemToEdit,
                 ...safePayload,
                 updatedAt: new Date().toISOString()
               });
             } else {
-              const colRef = collection(db, 'users', currentUser.uid, colName);
-              await addDoc(colRef, safePayload);
+              const colRef = collection(db, 'users', targetOwnerUid, colName);
+              const createdRef = await addDoc(colRef, safePayload);
               savedCloud = true;
+              savedItemId = createdRef.id;
             }
           } catch (retryErr: any) {
             handleFirestoreError(
@@ -522,6 +763,10 @@ export default function CreateModal({
               targetPath
             );
             // Save locally as fallback so user never loses their data
+            const localId = isEditing
+              ? itemToEdit.id
+              : `local_${Date.now()}_${Math.random().toString(36).substring(2, 8)}`;
+            savedItemId = localId;
             const localItem = isEditing
               ? {
                   ...itemToEdit,
@@ -529,12 +774,12 @@ export default function CreateModal({
                   updatedAt: new Date().toISOString()
                 }
               : {
-                  id: `local_${Date.now()}_${Math.random().toString(36).substring(2, 8)}`,
+                  id: localId,
                   ...safePayload,
                   createdAt: { toDate: () => new Date() },
                   isLocalOnly: true
                 };
-            saveLocalItem(currentUser.uid, colName, localItem);
+            saveLocalItem(targetOwnerUid, colName, localItem);
           }
         } else {
           handleFirestoreError(
@@ -544,6 +789,10 @@ export default function CreateModal({
           );
           if (isPermissionDeniedError(cloudErr)) {
             // Gracefully persist to local fallback storage so user never loses their data
+            const localId = isEditing
+              ? itemToEdit.id
+              : `local_${Date.now()}_${Math.random().toString(36).substring(2, 8)}`;
+            savedItemId = localId;
             const localItem = isEditing
               ? {
                   ...itemToEdit,
@@ -551,16 +800,33 @@ export default function CreateModal({
                   updatedAt: new Date().toISOString()
                 }
               : {
-                  id: `local_${Date.now()}_${Math.random().toString(36).substring(2, 8)}`,
+                  id: localId,
                   ...safePayload,
                   createdAt: { toDate: () => new Date() },
                   isLocalOnly: true
                 };
-            saveLocalItem(currentUser.uid, colName, localItem);
+            saveLocalItem(targetOwnerUid, colName, localItem);
           } else {
             throw cloudErr;
           }
         }
+      }
+
+      // Sync Collaboration Email Invites (Editor & Viewer, up to 20 collaborations)
+      if (savedItemId) {
+        await syncItemCollaborations({
+          itemId: savedItemId,
+          colName,
+          subTab: activeSubTab,
+          section: activeSection,
+          itemTitle: title.trim(),
+          coverPhoto: safePayload.coverPhoto || safePayload.photo || '',
+          ownerUid: targetOwnerUid,
+          ownerEmail: targetOwnerEmail,
+          ownerName: targetOwnerName,
+          collaborators: safePayload.collaborators,
+          itemPayload: safePayload
+        });
       }
 
       // Record action in Audit / Activity Log
@@ -584,7 +850,9 @@ export default function CreateModal({
             ? 'Polls'
             : 'Quizzes',
         title: `${isEditing ? 'Updated' : 'Created'} ${currentItemLabel} "${title.trim()}"`,
-        details: `Section: ${activeSection}${visibility ? ` | Visibility: ${visibility}` : ''}${locationInfo}`,
+        details: `Section: ${activeSection}${visibility ? ` | Visibility: ${visibility}` : ''}${locationInfo}${
+          collaborators.length > 0 ? ` | Collaborators: ${collaborators.length}` : ''
+        }`,
         section: activeSection,
         userId: currentUser.uid,
         userEmail: currentUser.email || undefined,
@@ -593,7 +861,8 @@ export default function CreateModal({
           subTab: activeSubTab,
           section: activeSection,
           visibility,
-          isEditing
+          isEditing,
+          collaboratorsCount: collaborators.length
         }
       }).catch(() => {});
 
@@ -642,40 +911,88 @@ export default function CreateModal({
     }
   };
 
+  const acceptedCollabCount = collaborators.filter((c) => c.status === 'Accepted').length;
+  const pendingCollabCount = collaborators.filter((c) => c.status === 'Pending').length;
+  const declinedCollabCount = collaborators.filter((c) => c.status === 'Declined').length;
+  const editorCollabCount = collaborators.filter((c) => c.role === 'Editor').length;
+  const viewerCollabCount = collaborators.filter((c) => c.role === 'Viewer').length;
+  const filteredCollaborators =
+    collabStatusFilter === 'All'
+      ? collaborators
+      : collaborators.filter((c) => c.status === collabStatusFilter);
+
   return (
-    <div className="fixed inset-0 z-50 bg-zinc-950/40 backdrop-blur-xs flex items-center justify-center p-3 sm:p-4 md:p-6 overflow-y-auto">
-      <div className="w-full max-w-2xl bg-white border border-zinc-200 rounded-2xl sm:rounded-3xl shadow-2xl p-5 sm:p-7 relative my-auto max-h-[90vh] flex flex-col">
-        {/* Header */}
-        <div className="flex items-center justify-between pb-4 border-b border-zinc-200/80 shrink-0">
-          <div>
-            <div className="flex items-center gap-2">
-              <span className="px-2 py-0.5 rounded text-[11px] font-bold uppercase tracking-wider bg-zinc-100 text-zinc-700">
-                {activeSection}
-              </span>
-              <h3 className="text-lg sm:text-xl font-bold text-zinc-900">{getModalTitle()}</h3>
-            </div>
-            <p className="text-xs text-zinc-500 font-medium mt-0.5">
-              {isEditing
-                ? `Update the details below for this ${activeSubTab.toLowerCase()} entry.`
-                : `Fill in the details below to save this ${activeSubTab.toLowerCase()} entry to Firestore.`}
-            </p>
-          </div>
+    <div className="fixed inset-0 z-50 bg-zinc-50 dark:bg-zinc-950 flex flex-col w-full h-full min-h-0 overflow-hidden animate-in fade-in duration-150">
+      {/* Top Navigation Header Bar - Full Section */}
+      <div className="w-full bg-white dark:bg-zinc-900 border-b border-zinc-200/90 dark:border-zinc-800 px-4 sm:px-6 lg:px-8 py-3.5 flex items-center justify-between gap-3 shrink-0 shadow-2xs">
+        <div className="flex items-center gap-3 min-w-0">
           <button
             type="button"
             onClick={onClose}
-            className="p-2 text-zinc-400 hover:text-zinc-700 hover:bg-zinc-100 rounded-xl transition-colors cursor-pointer min-h-[40px] min-w-[40px] flex items-center justify-center"
-            aria-label="Close modal"
+            disabled={saving}
+            className="p-2 sm:px-2.5 sm:py-2 rounded-xl bg-zinc-100 dark:bg-zinc-800 hover:bg-zinc-200 dark:hover:bg-zinc-700 text-zinc-700 dark:text-zinc-200 text-xs font-black flex items-center justify-center transition-all cursor-pointer shadow-2xs active:scale-98 shrink-0"
+            title={`Back to ${activeSubTab}`}
+            aria-label={`Back to ${activeSubTab}`}
           >
-            <X size={20} />
+            <ArrowLeft size={16} className="stroke-[2.5]" />
           </button>
+          <div className="min-w-0">
+            <div className="flex items-center gap-2 flex-wrap">
+              <span className="px-2 py-0.5 rounded-md text-[10px] font-black uppercase tracking-wider bg-zinc-100 dark:bg-zinc-800 text-zinc-700 dark:text-zinc-300 border border-zinc-200/80 dark:border-zinc-700">
+                {activeSection}
+              </span>
+              <h1 className="text-base sm:text-lg md:text-xl font-extrabold text-zinc-900 dark:text-zinc-50 truncate">
+                {getModalTitle()}
+              </h1>
+              {!isOwnerUser && (
+                <span className="px-2 py-0.5 rounded-full text-[10px] font-black bg-indigo-50 dark:bg-indigo-950/60 text-indigo-700 dark:text-indigo-300 border border-indigo-200 dark:border-indigo-800 flex items-center gap-1">
+                  <Pencil size={10} />
+                  <span>Collaborator · {editingRole}</span>
+                </span>
+              )}
+            </div>
+            <p className="text-[11px] sm:text-xs text-zinc-500 dark:text-zinc-400 font-medium truncate">
+              {isEditing
+                ? `Update the details & collaborations below for this ${activeSubTab.toLowerCase()} entry.`
+                : `Create and save this ${activeSubTab.toLowerCase()} entry with Editor & Viewer collaborations.`}
+            </p>
+          </div>
         </div>
 
-        {/* Form Body (Scrollable) */}
-        <form onSubmit={handleSave} className="overflow-y-auto flex-1 py-4 space-y-4 pr-1">
+        <div className="flex items-center gap-2 shrink-0">
+          <button
+            type="button"
+            onClick={onClose}
+            disabled={saving}
+            className="hidden sm:inline-flex px-3.5 py-2 text-xs font-semibold text-zinc-700 dark:text-zinc-200 bg-zinc-100 dark:bg-zinc-800 hover:bg-zinc-200 dark:hover:bg-zinc-700 rounded-xl cursor-pointer transition-colors"
+          >
+            Cancel
+          </button>
+          <button
+            type="button"
+            onClick={handleSave}
+            disabled={saving}
+            className="px-4 py-2 text-xs font-bold text-white bg-zinc-900 dark:bg-indigo-600 hover:bg-zinc-800 dark:hover:bg-indigo-500 disabled:opacity-60 rounded-xl cursor-pointer transition-colors flex items-center gap-1.5 shadow-xs"
+          >
+            {saving ? (
+              <>
+                <Loader2 size={14} className="animate-spin" />
+                <span>{isEditing ? 'Updating...' : 'Saving...'}</span>
+              </>
+            ) : (
+              <span>{isEditing ? `Update ${currentItemLabel}` : 'Save to Firestore'}</span>
+            )}
+          </button>
+        </div>
+      </div>
+
+      {/* Scrollable Body - Create or Edit Content Full Section */}
+      <form onSubmit={handleSave} className="flex-1 w-full overflow-y-auto min-h-0 bg-zinc-50/60 dark:bg-zinc-950">
+        <div className="max-w-6xl lg:max-w-7xl mx-auto p-4 sm:p-6 lg:p-8 space-y-6">
           {error && (
-            <div className="p-3 bg-rose-50 border border-rose-200 text-rose-800 rounded-xl text-xs font-semibold flex items-center justify-between gap-2.5">
+            <div className="p-3.5 bg-rose-50 dark:bg-rose-950/40 border border-rose-200 dark:border-rose-900/60 text-rose-800 dark:text-rose-200 rounded-2xl text-xs font-semibold flex items-center justify-between gap-2.5 shadow-2xs">
               <div className="flex items-center gap-2 flex-1 min-w-0">
-                <AlertCircle size={16} className="shrink-0 text-rose-600" />
+                <AlertCircle size={16} className="shrink-0 text-rose-600 dark:text-rose-400" />
                 <span className="leading-tight">{error}</span>
               </div>
               {(error.toLowerCase().includes('quota') || error.toLowerCase().includes('exceeded')) && onSelectTier && (
@@ -694,94 +1011,23 @@ export default function CreateModal({
             </div>
           )}
 
-          {/* Title Field */}
-          <div>
-            <label className="block text-xs font-semibold uppercase tracking-wider text-zinc-700 mb-1.5">
-              Title <span className="text-rose-500">*</span>
-            </label>
-            <input
-              type="text"
-              value={title}
-              onChange={(e) => setTitle(e.target.value)}
-              placeholder={`Enter ${activeSubTab.toLowerCase()} title...`}
-              className="w-full px-3.5 py-2.5 min-h-[44px] bg-zinc-50 border border-zinc-300 rounded-xl focus:outline-none focus:border-zinc-900 focus:ring-2 focus:ring-zinc-900/10 text-xs sm:text-sm font-medium"
-              required
-            />
-          </div>
-
-          {/* Visibility, Page Location & Event Location Row */}
-          <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 p-3.5 rounded-2xl bg-zinc-50 border border-zinc-200">
-            {/* Visibility Selection */}
-            <div>
-              <label className="block text-xs font-bold text-zinc-700 mb-1.5 flex items-center gap-1.5">
-                <Globe size={13} className="text-zinc-500" />
-                <span>Visibility</span>
-              </label>
-              <select
-                value={visibility}
-                onChange={(e) => setVisibility(e.target.value)}
-                className="w-full px-3 py-2 text-xs bg-white border border-zinc-300 rounded-xl text-zinc-900 focus:outline-none focus:ring-2 focus:ring-zinc-900 font-medium cursor-pointer"
-              >
-                <option value="Public">Public</option>
-                <option value="Published">Published</option>
-                <option value="Private">Private</option>
-                <option value="Unlisted">Unlisted</option>
-              </select>
-            </div>
-
-            {/* Page Location */}
-            <div>
-              <label className="block text-xs font-bold text-zinc-700 mb-1.5 flex items-center gap-1.5">
-                <Layers size={13} className="text-zinc-500" />
-                <span>Page Location</span>
-              </label>
-              <select
-                value={pageLocation}
-                onChange={(e) => setPageLocation(e.target.value)}
-                className="w-full px-3 py-2 text-xs bg-white border border-zinc-300 rounded-xl text-zinc-900 focus:outline-none focus:ring-2 focus:ring-zinc-900 font-medium cursor-pointer"
-              >
-                <option value="None / General">None / General</option>
-                {userPagesList.map((p) => {
-                  const handle = p.username || p.pageUsername;
-                  return (
-                    <option key={p.id} value={p.title}>
-                      {p.title}{handle ? ` (@${handle.replace(/^@/, '')})` : ''}
-                    </option>
-                  );
-                })}
-              </select>
-            </div>
-
-            {/* Event Location */}
-            <div>
-              <label className="block text-xs font-bold text-zinc-700 mb-1.5 flex items-center gap-1.5">
-                <Calendar size={13} className="text-zinc-500" />
-                <span>Event Location</span>
-              </label>
-              <select
-                value={eventLocation}
-                onChange={(e) => setEventLocation(e.target.value)}
-                className="w-full px-3 py-2 text-xs bg-white border border-zinc-300 rounded-xl text-zinc-900 focus:outline-none focus:ring-2 focus:ring-zinc-900 font-medium cursor-pointer"
-              >
-                <option value="None / General">None / General</option>
-                {userEventsList.map((ev) => (
-                  <option key={ev.id} value={ev.title}>
-                    {ev.title}
-                  </option>
-                ))}
-              </select>
-            </div>
-          </div>
-
-          {/* Tags & Custom Labels */}
-          <div className="p-3.5 rounded-2xl bg-zinc-50 border border-zinc-200">
-            <TagInput
-              tags={tags}
-              onChange={setTags}
-              availableSuggestions={existingUserTags}
-              maxTags={currentConfig.limits.tags ?? 20}
-            />
-          </div>
+          <div className="lg:grid lg:grid-cols-12 lg:gap-8 space-y-6 lg:space-y-0 items-start">
+            {/* Left / Primary Content Column */}
+            <div className="lg:col-span-7 space-y-5 bg-white dark:bg-zinc-900 p-4 sm:p-6 rounded-3xl border border-zinc-200/80 dark:border-zinc-800 shadow-2xs">
+              {/* Title Field */}
+              <div>
+                <label className="block text-xs font-semibold uppercase tracking-wider text-zinc-700 dark:text-zinc-300 mb-1.5">
+                  Title <span className="text-rose-500">*</span>
+                </label>
+                <input
+                  type="text"
+                  value={title}
+                  onChange={(e) => setTitle(e.target.value)}
+                  placeholder={`Enter ${activeSubTab.toLowerCase()} title...`}
+                  className="w-full px-3.5 py-2.5 min-h-[44px] bg-zinc-50 dark:bg-zinc-800/70 border border-zinc-300 dark:border-zinc-700 rounded-xl focus:outline-none focus:border-zinc-900 dark:focus:border-indigo-500 focus:ring-2 focus:ring-zinc-900/10 text-xs sm:text-sm font-medium text-zinc-900 dark:text-zinc-100"
+                  required
+                />
+              </div>
 
           {/* Video URL (for Create Video/Short Popup) */}
           {(activeSubTab === 'Videos' || activeSubTab === 'Shorts') && (
@@ -1451,35 +1697,455 @@ export default function CreateModal({
               ))}
             </div>
           )}
-        </form>
+            </div>
 
-        {/* Footer actions */}
-        <div className="pt-4 border-t border-zinc-200/80 flex items-center justify-end gap-2.5 shrink-0">
-          <button
-            type="button"
-            onClick={onClose}
-            disabled={saving}
-            className="px-4 py-2.5 text-xs sm:text-sm font-semibold text-zinc-700 bg-zinc-100 hover:bg-zinc-200 rounded-xl cursor-pointer transition-colors min-h-[44px] flex items-center justify-center"
-          >
-            Cancel
-          </button>
-          <button
-            type="button"
-            onClick={handleSave}
-            disabled={saving}
-            className="px-5 py-2.5 text-xs sm:text-sm font-bold text-white bg-zinc-900 hover:bg-zinc-800 disabled:opacity-60 rounded-xl cursor-pointer transition-colors min-h-[44px] flex items-center justify-center gap-2 shadow-sm"
-          >
-            {saving ? (
-              <>
-                <Loader2 size={16} className="animate-spin" />
-                <span>{isEditing ? 'Updating...' : 'Saving to Firestore...'}</span>
-              </>
-            ) : (
-              <span>{isEditing ? `Update ${currentItemLabel}` : 'Save to Firestore'}</span>
-            )}
-          </button>
+            {/* Right / Collaborations, Publishing & Tags Column */}
+            <div className="lg:col-span-5 space-y-5">
+              {/* Collaborations for Editor and Viewer (No limit) */}
+              <div className="p-4 sm:p-5 rounded-3xl bg-white dark:bg-zinc-900 border border-zinc-200/80 dark:border-zinc-800 shadow-2xs space-y-4">
+                <div className="flex items-start justify-between gap-2 pb-3 border-b border-zinc-100 dark:border-zinc-800">
+                  <div className="flex items-center gap-2.5 min-w-0">
+                    <div className="w-9 h-9 rounded-xl bg-indigo-50 dark:bg-indigo-950/50 border border-indigo-200/80 dark:border-indigo-800/60 text-indigo-600 dark:text-indigo-400 flex items-center justify-center shrink-0">
+                      <Users size={18} />
+                    </div>
+                    <div className="min-w-0">
+                      <div className="flex items-center gap-1.5 flex-wrap">
+                        <h3 className="text-sm font-black text-zinc-900 dark:text-zinc-100">
+                          Collaborations
+                        </h3>
+                        <span className="px-2 py-0.5 rounded-full text-[10px] font-extrabold border bg-indigo-50 dark:bg-indigo-950/50 text-indigo-700 dark:text-indigo-300 border-indigo-200 dark:border-indigo-800">
+                          {collaborators.length} · No limit
+                        </span>
+                        <span
+                          className={`px-2 py-0.5 rounded-full text-[10px] font-extrabold border ${
+                            isEmailInvitesLimitReached
+                              ? 'bg-rose-50 dark:bg-rose-950/50 text-rose-700 dark:text-rose-300 border-rose-200 dark:border-rose-800'
+                              : 'bg-amber-50 dark:bg-amber-950/50 text-amber-800 dark:text-amber-300 border-amber-200 dark:border-amber-800'
+                          }`}
+                        >
+                          {totalPendingEmailInvitesCount} / {MAX_COLLABORATION_INVITES} Email Invites
+                        </span>
+                      </div>
+                      <p className="text-[11px] text-zinc-500 dark:text-zinc-400">
+                        Invite collaborators via email as <strong>Editor</strong> or <strong>Viewer</strong> (up to {MAX_COLLABORATION_INVITES} pending invites)
+                      </p>
+                    </div>
+                  </div>
+                </div>
+
+                {/* Role Legend */}
+                <div className="grid grid-cols-2 gap-2 text-[11px]">
+                  <div className="p-2.5 rounded-xl bg-indigo-50/70 dark:bg-indigo-950/30 border border-indigo-200/70 dark:border-indigo-900/50">
+                    <div className="font-black text-indigo-700 dark:text-indigo-300 flex items-center gap-1">
+                      <Pencil size={11} />
+                      <span>Editor ({editorCollabCount})</span>
+                    </div>
+                    <p className="text-[10px] text-indigo-600/80 dark:text-indigo-400/80 mt-0.5">
+                      Can view &amp; edit content
+                    </p>
+                  </div>
+                  <div className="p-2.5 rounded-xl bg-emerald-50/70 dark:bg-emerald-950/30 border border-emerald-200/70 dark:border-emerald-900/50">
+                    <div className="font-black text-emerald-700 dark:text-emerald-300 flex items-center gap-1">
+                      <Eye size={11} />
+                      <span>Viewer ({viewerCollabCount})</span>
+                    </div>
+                    <p className="text-[10px] text-emerald-600/80 dark:text-emerald-400/80 mt-0.5">
+                      Can view content only
+                    </p>
+                  </div>
+                </div>
+
+                {/* Add Collaborator Email + Role Selector (Owner controls) */}
+                {isOwnerUser ? (
+                  <div className="space-y-2.5 p-3 rounded-2xl bg-zinc-50 dark:bg-zinc-800/50 border border-zinc-200/80 dark:border-zinc-700/60">
+                    <label className="block text-[11px] font-bold uppercase tracking-wider text-zinc-600 dark:text-zinc-300">
+                      Add Collaborator Email
+                    </label>
+                    <div className="relative">
+                      <Mail
+                        size={14}
+                        className="absolute left-3 top-1/2 -translate-y-1/2 text-zinc-400 pointer-events-none"
+                      />
+                      <input
+                        type="email"
+                        value={collabEmailInput}
+                        onChange={(e) => {
+                          setCollabEmailInput(e.target.value);
+                          if (collabError) setCollabError('');
+                        }}
+                        onKeyDown={(e) => {
+                          if (e.key === 'Enter') {
+                            e.preventDefault();
+                            handleAddCollaborator();
+                          }
+                        }}
+                        disabled={isEmailInvitesLimitReached}
+                        placeholder={
+                          isEmailInvitesLimitReached
+                            ? `${MAX_COLLABORATION_INVITES} email invites limit reached`
+                            : 'collaborator@gmail.com'
+                        }
+                        className="w-full pl-9 pr-3 py-2 bg-white dark:bg-zinc-900 border border-zinc-300 dark:border-zinc-700 rounded-xl text-xs font-medium text-zinc-900 dark:text-zinc-100 focus:outline-none focus:ring-2 focus:ring-indigo-500 disabled:opacity-50"
+                      />
+                    </div>
+
+                    <div className="flex items-center gap-2">
+                      {/* Role Selector: Editor / Viewer */}
+                      <div className="flex items-center p-1 rounded-xl bg-white dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-700 flex-1">
+                        {(['Editor', 'Viewer'] as CollaboratorRole[]).map((roleOpt) => {
+                          const isSelected = collabRoleInput === roleOpt;
+                          return (
+                            <button
+                              key={roleOpt}
+                              type="button"
+                              onClick={() => setCollabRoleInput(roleOpt)}
+                              className={`flex-1 py-1.5 px-2.5 rounded-lg text-xs font-bold flex items-center justify-center gap-1.5 transition-all cursor-pointer ${
+                                isSelected
+                                  ? roleOpt === 'Editor'
+                                    ? 'bg-indigo-600 text-white shadow-2xs'
+                                    : 'bg-emerald-600 text-white shadow-2xs'
+                                  : 'text-zinc-600 dark:text-zinc-400 hover:text-zinc-900 dark:hover:text-zinc-200'
+                              }`}
+                            >
+                              {roleOpt === 'Editor' ? <Pencil size={12} /> : <Eye size={12} />}
+                              <span>{roleOpt}</span>
+                            </button>
+                          );
+                        })}
+                      </div>
+
+                      <button
+                        type="button"
+                        onClick={handleAddCollaborator}
+                        disabled={isEmailInvitesLimitReached}
+                        className="px-3.5 py-2 rounded-xl bg-zinc-900 dark:bg-indigo-600 hover:bg-zinc-800 dark:hover:bg-indigo-500 disabled:opacity-50 text-white text-xs font-bold flex items-center gap-1.5 transition-colors cursor-pointer shrink-0"
+                      >
+                        <Send size={12} />
+                        <span>Invite</span>
+                      </button>
+                    </div>
+
+                    {isEmailInvitesLimitReached && !collabError && (
+                      <div className="p-2 rounded-xl bg-amber-50 dark:bg-amber-950/40 border border-amber-200 dark:border-amber-800 text-[11px] font-semibold text-amber-800 dark:text-amber-300 flex items-center gap-1.5">
+                        <AlertCircle size={13} className="shrink-0" />
+                        <span>
+                          {MAX_COLLABORATION_INVITES} collaboration email invites limit reached. Already accepted or declined collaborations have no limit.
+                        </span>
+                      </div>
+                    )}
+
+                    {collabError && (
+                      <div className="p-2 rounded-xl bg-rose-50 dark:bg-rose-950/40 border border-rose-200 dark:border-rose-800 text-[11px] font-semibold text-rose-700 dark:text-rose-300 flex items-center gap-1.5">
+                        <AlertCircle size={13} className="shrink-0" />
+                        <span>{collabError}</span>
+                      </div>
+                    )}
+                  </div>
+                ) : (
+                  <div className="p-3 rounded-2xl bg-indigo-50/60 dark:bg-indigo-950/30 border border-indigo-200 dark:border-indigo-900/50 text-xs text-indigo-800 dark:text-indigo-200 font-medium">
+                    Shared by <strong>{targetOwnerName}</strong> ({targetOwnerEmail}). You have <strong>{editingRole}</strong> access.
+                  </div>
+                )}
+
+                {/* Status Filters when collaborators exist */}
+                {collaborators.length > 0 && (
+                  <div className="flex items-center gap-1 overflow-x-auto pb-0.5">
+                    {(
+                      [
+                        { id: 'All', label: `All (${collaborators.length})` },
+                        { id: 'Accepted', label: `Already Accepted (${acceptedCollabCount})` },
+                        { id: 'Pending', label: `Pending (${pendingCollabCount})` },
+                        { id: 'Declined', label: `Already Declined (${declinedCollabCount})` }
+                      ] as const
+                    ).map((tab) => (
+                      <button
+                        key={tab.id}
+                        type="button"
+                        onClick={() => setCollabStatusFilter(tab.id)}
+                        className={`px-2.5 py-1 rounded-lg text-[10.5px] font-bold whitespace-nowrap cursor-pointer transition-colors ${
+                          collabStatusFilter === tab.id
+                            ? 'bg-zinc-900 dark:bg-zinc-100 text-white dark:text-zinc-950'
+                            : 'bg-zinc-100 dark:bg-zinc-800 text-zinc-600 dark:text-zinc-400 hover:bg-zinc-200 dark:hover:bg-zinc-700'
+                        }`}
+                      >
+                        {tab.label}
+                      </button>
+                    ))}
+                  </div>
+                )}
+
+                {/* Collaborators List */}
+                {filteredCollaborators.length > 0 ? (
+                  <div className="space-y-2 max-h-80 overflow-y-auto pr-0.5">
+                    {filteredCollaborators.map((collab) => {
+                      const isCurrentUserInvite =
+                        normalizeEmail(currentUser.email) === normalizeEmail(collab.email);
+                      const statusLabel =
+                        collab.status === 'Accepted'
+                          ? 'Already accepted'
+                          : collab.status === 'Declined'
+                          ? 'Already declined'
+                          : 'Pending';
+                      const respondedRelative = collab.respondedAt
+                        ? getRelativeTime(collab.respondedAt)
+                        : '';
+
+                      return (
+                        <div
+                          key={collab.id}
+                          className="p-3 rounded-2xl border border-zinc-200 dark:border-zinc-800 bg-zinc-50/70 dark:bg-zinc-800/40 space-y-2"
+                        >
+                          <div className="flex items-center justify-between gap-2">
+                            <div className="flex items-center gap-2 min-w-0">
+                              <div
+                                className={`w-7 h-7 rounded-full flex items-center justify-center text-[11px] font-black text-white shrink-0 ${
+                                  collab.role === 'Editor' ? 'bg-indigo-600' : 'bg-emerald-600'
+                                }`}
+                              >
+                                {collab.email.slice(0, 1).toUpperCase()}
+                              </div>
+                              <div className="min-w-0">
+                                <p className="text-xs font-bold text-zinc-900 dark:text-zinc-100 truncate">
+                                  {collab.email}
+                                </p>
+                                <div className="flex items-center gap-1.5 flex-wrap mt-0.5">
+                                  <span
+                                    className={`inline-flex items-center gap-0.5 px-1.5 py-0.2 rounded text-[10px] font-extrabold ${
+                                      collab.status === 'Accepted'
+                                        ? 'bg-emerald-100 dark:bg-emerald-950/60 text-emerald-700 dark:text-emerald-300'
+                                        : collab.status === 'Declined'
+                                        ? 'bg-rose-100 dark:bg-rose-950/60 text-rose-700 dark:text-rose-300'
+                                        : 'bg-amber-100 dark:bg-amber-950/60 text-amber-800 dark:text-amber-300'
+                                    }`}
+                                  >
+                                    {collab.status === 'Accepted' && <CheckCircle2 size={10} />}
+                                    {collab.status === 'Declined' && <XCircle size={10} />}
+                                    {collab.status === 'Pending' && <Clock size={10} />}
+                                    <span>
+                                      {statusLabel}
+                                      {respondedRelative && collab.status !== 'Pending'
+                                        ? ` · ${respondedRelative}`
+                                        : ''}
+                                    </span>
+                                  </span>
+                                  {isCurrentUserInvite && (
+                                    <span className="text-[10px] font-bold text-indigo-600 dark:text-indigo-400">
+                                      (You)
+                                    </span>
+                                  )}
+                                </div>
+                              </div>
+                            </div>
+
+                            <div className="flex items-center gap-1.5 shrink-0">
+                              {isOwnerUser ? (
+                                <select
+                                  value={collab.role}
+                                  onChange={(e) =>
+                                    handleChangeCollaboratorRole(
+                                      collab.id,
+                                      e.target.value as CollaboratorRole
+                                    )
+                                  }
+                                  className="px-2 py-1 rounded-lg bg-white dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-700 text-[11px] font-bold text-zinc-800 dark:text-zinc-200 cursor-pointer"
+                                  aria-label={`Role for ${collab.email}`}
+                                >
+                                  <option value="Editor">Editor</option>
+                                  <option value="Viewer">Viewer</option>
+                                </select>
+                              ) : (
+                                <span className="px-2 py-0.5 rounded-lg bg-zinc-200/80 dark:bg-zinc-700 text-[10px] font-bold text-zinc-700 dark:text-zinc-200">
+                                  {collab.role}
+                                </span>
+                              )}
+
+                              {isOwnerUser && (
+                                <button
+                                  type="button"
+                                  onClick={() => handleRemoveCollaborator(collab.id)}
+                                  className="p-1.5 text-zinc-400 hover:text-rose-600 hover:bg-rose-50 dark:hover:bg-rose-950/40 rounded-lg transition-colors cursor-pointer"
+                                  title="Remove collaborator"
+                                  aria-label={`Remove ${collab.email}`}
+                                >
+                                  <Trash2 size={13} />
+                                </button>
+                              )}
+                            </div>
+                          </div>
+
+                          {/* Collaborator Owner Actions & Copy Invite */}
+                          <div className="flex items-center justify-between gap-2 pt-1.5 border-t border-zinc-200/70 dark:border-zinc-700/50 flex-wrap">
+                            <div className="flex items-center gap-1.5 flex-wrap">
+                              {collab.status === 'Declined' && isOwnerUser && (
+                                <button
+                                  type="button"
+                                  onClick={() => handleResetCollaboratorPending(collab.id)}
+                                  className="px-2 py-1 rounded-lg bg-amber-50 dark:bg-amber-950/40 hover:bg-amber-100 text-amber-800 dark:text-amber-300 border border-amber-200 dark:border-amber-800 text-[10.5px] font-bold cursor-pointer transition-colors"
+                                >
+                                  Re-invite
+                                </button>
+                              )}
+                              {collab.status === 'Accepted' && isOwnerUser && (
+                                <button
+                                  type="button"
+                                  onClick={() => handleRevokeCollaborator(collab.id)}
+                                  className="px-2 py-1 rounded-lg bg-zinc-100 dark:bg-zinc-800 hover:bg-rose-50 text-zinc-600 dark:text-zinc-300 hover:text-rose-600 text-[10.5px] font-semibold cursor-pointer transition-colors"
+                                >
+                                  Revoke
+                                </button>
+                              )}
+                            </div>
+
+                            <button
+                              type="button"
+                              onClick={() => handleCopyInviteSummary(collab)}
+                              className="px-2 py-1 rounded-lg bg-white dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-700 text-[10.5px] font-semibold text-zinc-600 dark:text-zinc-300 hover:text-zinc-900 dark:hover:text-white flex items-center gap-1 cursor-pointer transition-colors"
+                            >
+                              {copiedInviteId === collab.id ? (
+                                <>
+                                  <Check size={11} className="text-emerald-500" />
+                                  <span className="text-emerald-600 dark:text-emerald-400">
+                                    Copied Invite
+                                  </span>
+                                </>
+                              ) : (
+                                <>
+                                  <Copy size={11} />
+                                  <span>Copy Email Invite</span>
+                                </>
+                              )}
+                            </button>
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </div>
+                ) : (
+                  <div className="p-4 rounded-2xl border border-dashed border-zinc-200 dark:border-zinc-700 text-center text-xs text-zinc-500 dark:text-zinc-400">
+                    {collaborators.length === 0
+                      ? 'No collaborators added yet. Invite an Editor or Viewer email above.'
+                      : collabStatusFilter === 'Accepted'
+                      ? 'No already accepted collaborators found.'
+                      : collabStatusFilter === 'Declined'
+                      ? 'No already declined collaborators found.'
+                      : `No ${collabStatusFilter.toLowerCase()} collaborators found.`}
+                  </div>
+                )}
+
+                <p className="text-[10.5px] text-zinc-500 dark:text-zinc-400 pt-1 border-t border-zinc-100 dark:border-zinc-800">
+                  Limit of <strong>{MAX_COLLABORATION_INVITES} pending collaboration email invites</strong> ({totalPendingEmailInvitesCount}/{MAX_COLLABORATION_INVITES} used). Already accepted or declined collaborations have no limit.
+                </p>
+              </div>
+
+              {/* Visibility, Page Location & Event Location Card */}
+              <div className="p-4 sm:p-5 rounded-3xl bg-white dark:bg-zinc-900 border border-zinc-200/80 dark:border-zinc-800 shadow-2xs space-y-3.5">
+                <h3 className="text-xs font-black uppercase tracking-wider text-zinc-700 dark:text-zinc-300">
+                  Publishing &amp; Locations
+                </h3>
+                <div className="grid grid-cols-1 gap-3">
+                  {/* Visibility Selection */}
+                  <div>
+                    <label className="block text-xs font-bold text-zinc-700 dark:text-zinc-300 mb-1.5 flex items-center gap-1.5">
+                      <Globe size={13} className="text-zinc-500" />
+                      <span>Visibility</span>
+                    </label>
+                    <select
+                      value={visibility}
+                      onChange={(e) => setVisibility(e.target.value)}
+                      className="w-full px-3 py-2 text-xs bg-zinc-50 dark:bg-zinc-800/70 border border-zinc-300 dark:border-zinc-700 rounded-xl text-zinc-900 dark:text-zinc-100 focus:outline-none focus:ring-2 focus:ring-zinc-900 font-medium cursor-pointer"
+                    >
+                      <option value="Public">Public</option>
+                      <option value="Published">Published</option>
+                      <option value="Private">Private</option>
+                      <option value="Unlisted">Unlisted</option>
+                    </select>
+                  </div>
+
+                  {/* Page Location */}
+                  <div>
+                    <label className="block text-xs font-bold text-zinc-700 dark:text-zinc-300 mb-1.5 flex items-center gap-1.5">
+                      <Layers size={13} className="text-zinc-500" />
+                      <span>Page Location</span>
+                    </label>
+                    <select
+                      value={pageLocation}
+                      onChange={(e) => setPageLocation(e.target.value)}
+                      className="w-full px-3 py-2 text-xs bg-zinc-50 dark:bg-zinc-800/70 border border-zinc-300 dark:border-zinc-700 rounded-xl text-zinc-900 dark:text-zinc-100 focus:outline-none focus:ring-2 focus:ring-zinc-900 font-medium cursor-pointer"
+                    >
+                      <option value="None / General">None / General</option>
+                      {userPagesList.map((p) => {
+                        const handle = p.username || p.pageUsername;
+                        return (
+                          <option key={p.id} value={p.title}>
+                            {p.title}{handle ? ` (@${handle.replace(/^@/, '')})` : ''}
+                          </option>
+                        );
+                      })}
+                    </select>
+                  </div>
+
+                  {/* Event Location */}
+                  <div>
+                    <label className="block text-xs font-bold text-zinc-700 dark:text-zinc-300 mb-1.5 flex items-center gap-1.5">
+                      <Calendar size={13} className="text-zinc-500" />
+                      <span>Event Location</span>
+                    </label>
+                    <select
+                      value={eventLocation}
+                      onChange={(e) => setEventLocation(e.target.value)}
+                      className="w-full px-3 py-2 text-xs bg-zinc-50 dark:bg-zinc-800/70 border border-zinc-300 dark:border-zinc-700 rounded-xl text-zinc-900 dark:text-zinc-100 focus:outline-none focus:ring-2 focus:ring-zinc-900 font-medium cursor-pointer"
+                    >
+                      <option value="None / General">None / General</option>
+                      {userEventsList.map((ev) => (
+                        <option key={ev.id} value={ev.title}>
+                          {ev.title}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                </div>
+              </div>
+
+              {/* Tags & Custom Labels Card */}
+              <div className="p-4 sm:p-5 rounded-3xl bg-white dark:bg-zinc-900 border border-zinc-200/80 dark:border-zinc-800 shadow-2xs">
+                <TagInput
+                  tags={tags}
+                  onChange={setTags}
+                  availableSuggestions={existingUserTags}
+                  maxTags={currentConfig.limits.tags ?? 20}
+                />
+              </div>
+            </div>
+          </div>
+
+          {/* Bottom Full Section Action Bar */}
+          <div className="pt-4 border-t border-zinc-200/80 dark:border-zinc-800 flex items-center justify-end gap-2.5">
+            <button
+              type="button"
+              onClick={onClose}
+              disabled={saving}
+              className="px-4 py-2.5 text-xs sm:text-sm font-semibold text-zinc-700 dark:text-zinc-200 bg-zinc-200/80 dark:bg-zinc-800 hover:bg-zinc-300 dark:hover:bg-zinc-700 rounded-xl cursor-pointer transition-colors min-h-[44px] flex items-center justify-center"
+            >
+              Cancel
+            </button>
+            <button
+              type="button"
+              onClick={handleSave}
+              disabled={saving}
+              className="px-5 py-2.5 text-xs sm:text-sm font-bold text-white bg-zinc-900 dark:bg-indigo-600 hover:bg-zinc-800 dark:hover:bg-indigo-500 disabled:opacity-60 rounded-xl cursor-pointer transition-colors min-h-[44px] flex items-center justify-center gap-2 shadow-sm"
+            >
+              {saving ? (
+                <>
+                  <Loader2 size={16} className="animate-spin" />
+                  <span>{isEditing ? 'Updating...' : 'Saving to Firestore...'}</span>
+                </>
+              ) : (
+                <span>{isEditing ? `Update ${currentItemLabel}` : 'Save to Firestore'}</span>
+              )}
+            </button>
+          </div>
         </div>
-      </div>
+      </form>
     </div>
   );
 }

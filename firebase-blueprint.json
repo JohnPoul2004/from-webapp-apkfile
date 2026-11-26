@@ -131,6 +131,28 @@
         "createdAt": { "type": "string", "format": "date-time", "description": "Creation timestamp" }
       },
       "required": ["orderNumber", "totalAmount"]
+    },
+    "CollaborationInvite": {
+      "title": "CollaborationInvite",
+      "description": "Collaboration email invite record (Editor or Viewer role, 20 invites limit)",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "description": "Deterministic invite identifier" },
+        "itemId": { "type": "string", "description": "Target content document ID" },
+        "colName": { "type": "string", "description": "Target Firestore subcollection name" },
+        "subTab": { "type": "string", "description": "Content sub-tab category" },
+        "section": { "type": "string", "description": "Dashboard section category" },
+        "itemTitle": { "type": "string", "description": "Title of the shared content item" },
+        "ownerUid": { "type": "string", "description": "UID of content owner" },
+        "ownerEmail": { "type": "string", "format": "email", "description": "Email of content owner" },
+        "ownerName": { "type": "string", "description": "Display name of content owner" },
+        "collaboratorEmail": { "type": "string", "format": "email", "description": "Invited collaborator email" },
+        "role": { "type": "string", "enum": ["Editor", "Viewer"], "description": "Collaborator permission role" },
+        "status": { "type": "string", "enum": ["Pending", "Accepted", "Declined"], "description": "Collaboration invitation response status" },
+        "invitedAt": { "type": "string", "format": "date-time", "description": "Invitation timestamp" },
+        "respondedAt": { "type": "string", "format": "date-time", "description": "Accept or Decline response timestamp" }
+      },
+      "required": ["itemId", "colName", "ownerUid", "collaboratorEmail", "role", "status"]
     }
   },
   "firestore": {
@@ -140,31 +162,39 @@
     },
     "/users/{userId}/videos/{videoId}": {
       "schema": "VideoItem",
-      "description": "User created video items"
+      "description": "User created video items (supports unlimited collaborators)"
     },
     "/users/{userId}/showbizNews/{newsId}": {
       "schema": "NewsItem",
-      "description": "User created showbiz news items"
+      "description": "User created showbiz news items (supports unlimited collaborators)"
     },
     "/users/{userId}/photos/{photoId}": {
       "schema": "PhotoItem",
-      "description": "User created photo galleries"
+      "description": "User created photo galleries (supports unlimited collaborators)"
     },
     "/users/{userId}/polls/{pollId}": {
       "schema": "PollItem",
-      "description": "User created polls"
+      "description": "User created polls (supports unlimited collaborators)"
     },
     "/users/{userId}/quiz/{quizId}": {
       "schema": "QuizItem",
-      "description": "User created quizzes"
+      "description": "User created quizzes (supports unlimited collaborators)"
     },
     "/users/{userId}/products/{productId}": {
       "schema": "ProductItem",
-      "description": "User created shopping products"
+      "description": "User created shopping products (supports unlimited collaborators)"
     },
     "/users/{userId}/orders/{orderId}": {
       "schema": "OrderItem",
       "description": "User shopping orders and purchase receipts"
+    },
+    "/users/{userId}/collaborationInvites/{inviteId}": {
+      "schema": "CollaborationInvite",
+      "description": "Incoming collaboration email invites for user to accept or decline (20 invites limit)"
+    },
+    "/users/{userId}/sentCollaborations/{inviteId}": {
+      "schema": "CollaborationInvite",
+      "description": "Outgoing collaboration email invites sent by content owner"
     }
   }
 }

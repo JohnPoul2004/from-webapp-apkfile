@@ -2,6 +2,60 @@
 
 @custom-variant dark (&:where(.dark, .dark *));
 
+:root {
+  --accent-primary: #eab308;
+  --accent-primary-hover: #ca8a04;
+  --accent-primary-text: #09090b;
+}
+
+[data-theme-color="none"] {
+  --accent-primary: #71717a;
+  --accent-primary-hover: #52525b;
+  --accent-primary-text: #ffffff;
+}
+
+[data-theme-color="blue"] {
+  --accent-primary: #3b82f6;
+  --accent-primary-hover: #2563eb;
+  --accent-primary-text: #ffffff;
+}
+
+[data-theme-color="yellow"] {
+  --accent-primary: #eab308;
+  --accent-primary-hover: #ca8a04;
+  --accent-primary-text: #09090b;
+}
+
+[data-theme-color="green"] {
+  --accent-primary: #10b981;
+  --accent-primary-hover: #059669;
+  --accent-primary-text: #ffffff;
+}
+
+[data-theme-color="red"] {
+  --accent-primary: #ef4444;
+  --accent-primary-hover: #dc2626;
+  --accent-primary-text: #ffffff;
+}
+
+[data-theme-color="purple"] {
+  --accent-primary: #a855f7;
+  --accent-primary-hover: #9333ea;
+  --accent-primary-text: #ffffff;
+}
+
+[data-theme-color="pink"] {
+  --accent-primary: #ec4899;
+  --accent-primary-hover: #db2777;
+  --accent-primary-text: #ffffff;
+}
+
+[data-theme-color="orange"] {
+  --accent-primary: #f97316;
+  --accent-primary-hover: #ea580c;
+  --accent-primary-text: #ffffff;
+}
+
 @layer base {
   *, ::before, ::after {
     font-family: 'Montserrat', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif !important;
@@ -12,6 +66,9 @@
     font-family: 'Montserrat', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif !important;
     -webkit-font-smoothing: antialiased;
     -moz-osx-font-smoothing: grayscale;
+    -webkit-tap-highlight-color: transparent;
+    padding-top: env(safe-area-inset-top);
+    padding-bottom: env(safe-area-inset-bottom);
   }
 
   html.dark,
@@ -28,4 +85,49 @@
   textarea {
     font-family: 'Montserrat', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif !important;
   }
+
+  .menu-separator {
+    height: 1px;
+    background-color: currentColor;
+    opacity: 0.2;
+    flex: 1;
+  }
 }
+
+@keyframes shimmer {
+  0% {
+    transform: translateX(-100%);
+  }
+  100% {
+    transform: translateX(100%);
+  }
+}
+
+.animate-shimmer {
+  animation: shimmer 1.9s cubic-bezier(0.4, 0, 0.2, 1) infinite;
+}
+
+@keyframes skeleton-pulse {
+  0%, 100% {
+    opacity: 0.95;
+  }
+  50% {
+    opacity: 0.5;
+  }
+}
+
+.animate-skeleton-pulse {
+  animation: skeleton-pulse 2s cubic-bezier(0.4, 0, 0.6, 1) infinite;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .animate-shimmer {
+    animation: none !important;
+    transform: none !important;
+  }
+  .animate-skeleton-pulse {
+    animation: none !important;
+  }
+}
+
+

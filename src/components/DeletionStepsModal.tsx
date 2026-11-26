@@ -22,7 +22,7 @@ interface DeletionStepsModalProps {
 const DELETION_STEPS = [
   { step: 1, title: 'Verifying Security Credentials', desc: 'Validating admin permissions and user password session', icon: Key },
   { step: 2, title: 'Backing up Account Metadata', desc: 'Exporting user profile, quotas, and subscription state', icon: Database },
-  { step: 3, title: 'Archiving Media & Stories', desc: 'Securing videos, showbiz news, photos, polls, and quizzes', icon: FileArchive },
+  { step: 3, title: 'Archiving Media & Content', desc: 'Securing videos, news, photos, polls, quizzes, shorts, and products', icon: FileArchive },
   { step: 4, title: 'Revoking Active API Tokens', desc: 'Terminating active sessions, OAuth grants, and webhooks', icon: Lock },
   { step: 5, title: 'Enforcing 100-Day Grace Period', desc: 'Activating recovery protection window according to policy', icon: Clock },
   { step: 6, title: 'Locking Database Records', desc: 'Applying read-only freeze to prevent further write transactions', icon: ShieldAlert },

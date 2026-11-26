@@ -234,9 +234,16 @@ export function SidebarNav({
       <div className="flex items-center justify-between pb-4 border-b border-zinc-800">
         <div className="flex items-center gap-3">
           <img
-            src="/src/logo-list/logo.png"
+            src="/logo-list/logo.png"
             alt="Logo"
             className="w-9 h-9 rounded-xl object-contain bg-zinc-950 border border-zinc-800 p-1"
+            onError={(e) => {
+              const target = e.currentTarget;
+              if (!target.dataset.triedFallback) {
+                target.dataset.triedFallback = 'true';
+                target.src = '/src/logo-list/logo.png';
+              }
+            }}
           />
           <div>
             <h2 className="text-sm font-bold text-white">Creator Studio</h2>

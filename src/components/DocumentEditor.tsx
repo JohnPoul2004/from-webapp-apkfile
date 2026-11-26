@@ -1,4 +1,5 @@
 import React, { useState, useRef, useEffect, useMemo } from 'react';
+import { getApiUrl } from '../utils/apiConfig';
 import {
   Heading1,
   Heading2,
@@ -24,7 +25,9 @@ import {
   Calendar,
   Sparkles,
   Image as ImageIcon,
-  UploadCloud
+  UploadCloud,
+  FileText,
+  Copy
 } from 'lucide-react';
 import { EmbedPlatform } from '../types';
 import { auth, db } from '../firebase';
@@ -90,6 +93,8 @@ export default function DocumentEditor({
   // Embed Modal
   const [embedModalPlatform, setEmbedModalPlatform] = useState<EmbedPlatform | null>(null);
   const [embedUrl, setEmbedUrl] = useState('');
+  const [embedTextContent, setEmbedTextContent] = useState('');
+  const [previewCopied, setPreviewCopied] = useState(false);
   const [showEmbedDropdown, setShowEmbedDropdown] = useState(false);
   const [imageUploadLoading, setImageUploadLoading] = useState(false);
 
@@ -161,7 +166,12 @@ export default function DocumentEditor({
     setIsGeneratingAI(true);
     setAiError('');
     try {
-      const response = await fetch('/api/gemini/generate-description', {
+      // Strip large inline base64 images to keep request payload tiny and prevent 413 Payload Too Large
+      const cleanContext = (value || '')
+        .replace(/data:image\/[^;]+;base64,[A-Za-z0-9+/=]+/g, '[Image]')
+        .slice(0, 15000);
+
+      const response = await fetch(getApiUrl('/api/gemini/generate-description'), {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
@@ -169,18 +179,32 @@ export default function DocumentEditor({
         body: JSON.stringify({
           title: title || '',
           contentType: activeSubTab || 'post',
-          contextText: value || '',
+          contextText: cleanContext,
           aiPromptInput: aiPromptInput.trim(),
           model: selectedModel,
         }),
       });
 
-      if (!response.ok) {
-        const errorData = await response.json();
-        throw new Error(errorData.error || 'Failed to generate description from AI.');
+      let data: any = null;
+      const contentType = response.headers.get('content-type') || '';
+      if (contentType.includes('application/json')) {
+        try {
+          data = await response.json();
+        } catch {
+          data = null;
+        }
+      } else {
+        const text = await response.text();
+        console.warn('AI endpoint returned non-JSON response:', text.slice(0, 80));
       }
 
-      const data = await response.json();
+      if (!response.ok || !data) {
+        if (response.status === 413 || data?.error?.includes('entity too large') || data?.error?.includes('Payload too large')) {
+          throw new Error('The document content is too large. Please remove large embedded images before generating AI description.');
+        }
+        throw new Error(data?.error || 'AI service is temporarily busy. Please retry in a few moments.');
+      }
+
       if (data && data.text) {
         const textarea = textareaRef.current;
         if (textarea) {
@@ -203,10 +227,18 @@ export default function DocumentEditor({
         // Successfully generated and inserted! Clear and close the modal popup.
         setShowAIModal(false);
         setAiPromptInput('');
+      } else if (data?.error) {
+        throw new Error(data.error);
       }
     } catch (err: any) {
       console.error('AI Generation Error:', err);
-      setAiError(err.message || 'Error generating AI description');
+      let errMsg = err?.message || 'Error generating AI description';
+      if (errMsg.includes('PayloadTooLargeError') || errMsg.includes('entity too large') || errMsg.includes('413')) {
+        errMsg = 'The document content is too large. Please remove large embedded images before generating AI description.';
+      } else if (errMsg.includes('Unexpected token') || errMsg.includes('is not valid JSON') || errMsg.includes('<!doctype')) {
+        errMsg = 'The AI service is experiencing high traffic. Please retry in a few moments.';
+      }
+      setAiError(errMsg);
     } finally {
       setIsGeneratingAI(false);
     }
@@ -288,11 +320,53 @@ export default function DocumentEditor({
     setShowEmbedDropdown(false);
   };
 
+  const handleCopyPreviewText = async () => {
+    if (!embedTextContent.trim()) return;
+    try {
+      if (navigator?.clipboard?.writeText) {
+        await navigator.clipboard.writeText(embedTextContent);
+      } else {
+        const el = document.createElement('textarea');
+        el.value = embedTextContent;
+        document.body.appendChild(el);
+        el.select();
+        document.execCommand('copy');
+        document.body.removeChild(el);
+      }
+      setPreviewCopied(true);
+      setTimeout(() => setPreviewCopied(false), 2000);
+    } catch (err) {
+      console.error('Failed to copy text:', err);
+    }
+  };
+
   const handleSaveEmbed = () => {
     if (embedModalPlatform === 'Slideshow Photos') {
       if (selectedAlbum) {
         handleInsertSlideshowEmbed(selectedAlbum.id, selectedAlbum.title);
       }
+      return;
+    }
+
+    if (embedModalPlatform === 'Text') {
+      if (!embedTextContent.trim()) return;
+      const cleanText = embedTextContent.trim();
+      const embedTag = `\n<div class="embed-text my-3 p-4 rounded-2xl bg-zinc-50 border border-zinc-200 text-zinc-800 shadow-2xs"><p class="text-xs sm:text-sm font-medium leading-relaxed whitespace-pre-wrap">${cleanText}</p></div>\n`;
+
+      const textarea = textareaRef.current;
+      if (textarea) {
+        const start = textarea.selectionStart;
+        const end = textarea.selectionEnd;
+        const before = value.substring(0, start);
+        const after = value.substring(end);
+        onChange(`${before}${embedTag}${after}`);
+      } else {
+        onChange(value + embedTag);
+      }
+
+      setEmbedModalPlatform(null);
+      setEmbedTextContent('');
+      setPreviewCopied(false);
       return;
     }
 
@@ -499,7 +573,7 @@ export default function DocumentEditor({
           <div className="relative">
             <button
               type="button"
-              title="Embed: YouTube, Facebook, Instagram, Threads, Dailymotion, Slideshow Photos"
+              title="Embed: Text, YouTube, Facebook, Instagram, Threads, Dailymotion, Slideshow Photos"
               onClick={() => setShowEmbedDropdown(!showEmbedDropdown)}
               className="p-1.5 rounded hover:bg-zinc-200 text-zinc-700 transition-colors cursor-pointer flex items-center gap-1 bg-zinc-100 border border-zinc-200"
             >
@@ -529,6 +603,28 @@ export default function DocumentEditor({
                     </div>
                   </button>
                 ))}
+
+                <div className="h-px bg-zinc-100 my-1" />
+
+                <div className="px-3 py-1 text-[10px] font-bold text-zinc-400 uppercase tracking-wider">
+                  Text & Content
+                </div>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setEmbedModalPlatform('Text');
+                    setShowEmbedDropdown(false);
+                    setEmbedTextContent('');
+                    setPreviewCopied(false);
+                  }}
+                  className="w-full text-left px-3 py-1.5 text-xs font-semibold text-zinc-700 hover:bg-zinc-100 transition-colors cursor-pointer flex items-center justify-between"
+                >
+                  <div className="flex items-center gap-2">
+                    <FileText size={13} className="text-blue-600" />
+                    <span className="font-bold text-zinc-900">Text</span>
+                  </div>
+                  <span className="text-[10px] text-blue-600 font-medium bg-blue-50 px-1.5 py-0.5 rounded">Block</span>
+                </button>
 
                 <div className="h-px bg-zinc-100 my-1" />
 
@@ -621,17 +717,20 @@ export default function DocumentEditor({
                 return (
                   <div
                     key={pIdx}
-                    className="prose prose-sm max-w-none space-y-2 whitespace-pre-wrap"
+                    className="prose prose-sm max-w-none space-y-2 whitespace-pre-wrap [&_img]:no-underline [&_img]:border-none [&_a:has(img)]:no-underline [&_u:has(img)]:no-underline"
                     dangerouslySetInnerHTML={{
                       __html: part
+                        // Unwrap any <u> tags wrapping images so images never receive an underline
+                        .replace(/<u>\s*(!\[(?:.*?)\]\((?:.*?)\))\s*<\/u>/gim, '$1')
+                        .replace(/<u>\s*(<img[^>]*>)\s*<\/u>/gim, '$1')
                         .replace(/^# (.*$)/gim, '<h1 class="text-xl font-bold text-zinc-900 mt-2 mb-1">$1</h1>')
                         .replace(/^## (.*$)/gim, '<h2 class="text-lg font-bold text-zinc-900 mt-2 mb-1">$1</h2>')
                         .replace(/^### (.*$)/gim, '<h3 class="text-base font-bold text-zinc-900 mt-1.5 mb-1">$1</h3>')
                         .replace(/^\> (.*$)/gim, '<blockquote class="border-l-4 border-zinc-400 pl-3 italic text-zinc-600 my-1">$1</blockquote>')
                         .replace(/\*\*(.*?)\*\*/gim, '<strong class="font-bold text-zinc-900">$1</strong>')
                         .replace(/\*(.*?)\*/gim, '<em class="italic">$1</em>')
-                        .replace(/!\[(.*?)\]\((.*?)\)/gim, '<div class="my-3 rounded-xl overflow-hidden border border-zinc-200 bg-zinc-100"><img src="$2" alt="$1" class="w-full h-auto max-h-[400px] object-contain" /></div>')
-                        .replace(/\[([^\]]+)\]\(([^)]+)\)/gim, '<a href="$2" target="_blank" rel="noopener noreferrer" class="text-blue-600 underline font-medium">$1</a>')
+                        .replace(/!\[(.*?)\]\((.*?)\)/gim, '<div class="my-3 rounded-xl overflow-hidden border border-zinc-200 bg-zinc-100 not-prose no-underline"><img src="$2" alt="$1" class="w-full h-auto max-h-[400px] object-contain mx-auto block no-underline border-none" style="text-decoration: none;" /></div>')
+                        .replace(/(^|[^!])\[([^\]]+)\]\(([^)]+)\)/gim, '$1<a href="$3" target="_blank" rel="noopener noreferrer" class="text-blue-600 underline font-medium">$2</a>')
                     }}
                   />
                 );
@@ -708,12 +807,16 @@ export default function DocumentEditor({
       {/* Embed Modal Popup: YouTube, Facebook, Instagram, Threads, Dailymotion, or Slideshow Photos */}
       {embedModalPlatform && (
         <div className="fixed inset-0 z-50 bg-zinc-950/50 backdrop-blur-xs flex items-center justify-center p-3 sm:p-5">
-          <div className={`w-full ${embedModalPlatform === 'Slideshow Photos' ? 'max-w-xl' : 'max-w-sm'} bg-white rounded-2xl sm:rounded-3xl p-5 sm:p-6 shadow-2xl border border-zinc-200 max-h-[90vh] flex flex-col`}>
+          <div className={`w-full ${embedModalPlatform === 'Slideshow Photos' || embedModalPlatform === 'Text' ? 'max-w-xl' : 'max-w-sm'} bg-white rounded-2xl sm:rounded-3xl p-5 sm:p-6 shadow-2xl border border-zinc-200 max-h-[90vh] flex flex-col`}>
             <div className="flex items-center justify-between pb-3 border-b border-zinc-100 mb-3 shrink-0">
               <div className="flex items-center gap-2">
                 {embedModalPlatform === 'Slideshow Photos' ? (
                   <div className="w-8 h-8 rounded-xl bg-amber-100 text-amber-800 flex items-center justify-center">
                     <Film size={18} />
+                  </div>
+                ) : embedModalPlatform === 'Text' ? (
+                  <div className="w-8 h-8 rounded-xl bg-blue-100 text-blue-700 flex items-center justify-center">
+                    <FileText size={18} />
                   </div>
                 ) : (
                   <div className="w-8 h-8 rounded-xl bg-purple-100 text-purple-800 flex items-center justify-center">
@@ -722,8 +825,13 @@ export default function DocumentEditor({
                 )}
                 <div>
                   <h4 className="text-sm font-bold text-zinc-900">
-                    {embedModalPlatform === 'Slideshow Photos' ? 'Embed Slideshow Photos' : `Embed ${embedModalPlatform}`}
+                    {embedModalPlatform === 'Slideshow Photos' ? 'Embed Slideshow Photos' : embedModalPlatform === 'Text' ? 'Embed Text' : `Embed ${embedModalPlatform}`}
                   </h4>
+                  {embedModalPlatform === 'Text' && (
+                    <p className="text-[11px] text-zinc-500 font-medium">
+                      Insert styled callout boxes, quotes, key highlights, or formatted text cards
+                    </p>
+                  )}
                   {embedModalPlatform === 'Slideshow Photos' && (
                     <p className="text-[11px] text-zinc-500 font-medium">
                       Select photo albums from Firestore or current document
@@ -988,6 +1096,83 @@ export default function DocumentEditor({
                   >
                     <Check size={14} />
                     <span>Insert Image</span>
+                  </button>
+                </div>
+              </div>
+            ) : embedModalPlatform === 'Text' ? (
+              <div className="space-y-4 flex-1 overflow-y-auto pr-1">
+                {/* Text Content */}
+                <div>
+                  <label className="block text-xs font-bold text-zinc-700 mb-1">
+                    Text Content <span className="text-rose-500">*</span>
+                  </label>
+                  <textarea
+                    rows={4}
+                    value={embedTextContent}
+                    onChange={(e) => setEmbedTextContent(e.target.value)}
+                    placeholder="Type or paste the text content you want to embed in your document..."
+                    className="w-full px-3 py-2.5 text-xs sm:text-sm border border-zinc-300 rounded-xl focus:outline-none focus:border-zinc-900 focus:ring-1 focus:ring-zinc-900/10 resize-none font-medium leading-relaxed"
+                    autoFocus
+                  />
+                </div>
+
+                {/* Live Preview Box with Copy Button */}
+                {embedTextContent.trim() && (
+                  <div>
+                    <div className="flex items-center justify-between mb-1.5">
+                      <label className="text-[11px] font-bold uppercase tracking-wider text-zinc-500">
+                        Live Preview
+                      </label>
+                      <button
+                        type="button"
+                        onClick={handleCopyPreviewText}
+                        title="Copy preview text"
+                        className="inline-flex items-center gap-1.5 px-2.5 py-1 text-xs font-semibold rounded-lg border border-zinc-200 bg-white hover:bg-zinc-100 active:bg-zinc-200 text-zinc-700 transition-colors cursor-pointer shadow-2xs"
+                      >
+                        {previewCopied ? (
+                          <>
+                            <Check size={13} className="text-emerald-600" />
+                            <span className="text-emerald-700 font-bold">Copied!</span>
+                          </>
+                        ) : (
+                          <>
+                            <Copy size={13} className="text-zinc-500" />
+                            <span>Copy</span>
+                          </>
+                        )}
+                      </button>
+                    </div>
+                    <div className="p-3 bg-zinc-50/70 border border-zinc-200 rounded-xl">
+                      <div className="p-3.5 rounded-xl bg-white border border-zinc-200 shadow-2xs">
+                        <p className="text-xs sm:text-sm text-zinc-800 whitespace-pre-wrap leading-relaxed font-medium">
+                          {embedTextContent}
+                        </p>
+                      </div>
+                    </div>
+                  </div>
+                )}
+
+                {/* Modal Footer */}
+                <div className="flex items-center justify-end gap-2 pt-2 border-t border-zinc-100">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setEmbedModalPlatform(null);
+                      setEmbedTextContent('');
+                      setPreviewCopied(false);
+                    }}
+                    className="px-3.5 py-2 text-xs font-semibold text-zinc-600 hover:bg-zinc-100 rounded-xl cursor-pointer transition-colors"
+                  >
+                    Cancel
+                  </button>
+                  <button
+                    type="button"
+                    onClick={handleSaveEmbed}
+                    disabled={!embedTextContent.trim()}
+                    className="px-4 py-2 text-xs font-bold text-white bg-[#3895CF] hover:bg-[#3283b8] active:bg-[#2d73a1] disabled:opacity-50 rounded-xl flex items-center gap-1.5 cursor-pointer shadow-sm transition-all"
+                  >
+                    <Check size={14} />
+                    <span>Insert Text Embed</span>
                   </button>
                 </div>
               </div>

@@ -18,10 +18,18 @@ import {
   Clock,
   Timer,
   AlertCircle,
-  ShoppingBag
+  ShoppingBag,
+  Wand2
 } from 'lucide-react';
 import { QuotaTierConfig, QuotaTierName } from '../types';
-import { QUOTA_TIERS, getQuotaResetDate } from '../data/quotaTiers';
+import {
+  QUOTA_TIERS,
+  getQuotaResetDate,
+  resetQuotaThisMonth,
+  checkAndAutoResetQuota,
+  getLastQuotaResetDate,
+  getEffectiveQuotaCounts
+} from '../data/quotaTiers';
 
 interface QuotaViewProps {
   quotaCounts: {
@@ -49,6 +57,7 @@ interface QuotaViewProps {
   activeTier: QuotaTierName;
   onSelectTier?: (tier: QuotaTierName) => void;
   onNavigateToUpgrade?: () => void;
+  onResetQuota?: () => void;
 }
 
 const QUOTA_RESET_STORAGE_KEY = 'dmm_quota_reset_timestamp';
@@ -69,19 +78,87 @@ export const QuotaView: React.FC<QuotaViewProps> = ({
   quotaCounts,
   quotaSizes,
   activeTier,
-  onNavigateToUpgrade
+  onNavigateToUpgrade,
+  onResetQuota
 }) => {
   const currentConfig: QuotaTierConfig = QUOTA_TIERS[activeTier] || QUOTA_TIERS.Free;
 
-  const [resetDate] = React.useState<Date>(getInitialResetDate);
+  const [resetDate, setResetDate] = React.useState<Date>(getInitialResetDate);
+  const [lastResetDate, setLastResetDate] = React.useState<Date | null>(() => getLastQuotaResetDate());
   const [now, setNow] = React.useState<Date>(() => new Date());
+
+  // Automatically check and reset the quota this month on mount or when quotaCounts change
+  React.useEffect(() => {
+    const didAutoReset = checkAndAutoResetQuota(quotaCounts as any);
+    if (didAutoReset) {
+      setResetDate(getQuotaResetDate());
+      setLastResetDate(getLastQuotaResetDate());
+      setMonthlyImagesUsed(0);
+      if (onResetQuota) {
+        onResetQuota();
+      }
+    }
+  }, [quotaCounts, onResetQuota]);
 
   React.useEffect(() => {
     const interval = setInterval(() => {
-      setNow(new Date());
+      const current = new Date();
+      setNow(current);
+      // Auto-replenish if cycle expiration time has arrived
+      if (resetDate.getTime() <= current.getTime()) {
+        const nextDate = resetQuotaThisMonth(quotaCounts as any);
+        setResetDate(nextDate);
+        setLastResetDate(new Date());
+        setMonthlyImagesUsed(0);
+        if (onResetQuota) {
+          onResetQuota();
+        }
+      }
     }, 1000);
     return () => clearInterval(interval);
+  }, [resetDate, quotaCounts, onResetQuota]);
+
+  React.useEffect(() => {
+    const handleResetEvent = (e: any) => {
+      if (e?.detail?.nextResetDate) {
+        setResetDate(e.detail.nextResetDate);
+      } else {
+        setResetDate(getQuotaResetDate());
+      }
+      setLastResetDate(getLastQuotaResetDate());
+    };
+    window.addEventListener('dmm-quota-reset', handleResetEvent);
+    return () => window.removeEventListener('dmm-quota-reset', handleResetEvent);
   }, []);
+
+  // Monthly AI images quota tracking
+  const [monthlyImagesUsed, setMonthlyImagesUsed] = React.useState<number>(() => {
+    try {
+      const d = new Date();
+      const key = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}`;
+      const stored = localStorage.getItem(`dmm_gemini_monthly_images_${key}`) || localStorage.getItem(`dmm_gemini_daily_images_${key}`);
+      return stored ? parseInt(stored, 10) : 0;
+    } catch {
+      return 0;
+    }
+  });
+
+  React.useEffect(() => {
+    const handleUpdate = () => {
+      try {
+        const d = new Date();
+        const key = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}`;
+        const stored = localStorage.getItem(`dmm_gemini_monthly_images_${key}`) || localStorage.getItem(`dmm_gemini_daily_images_${key}`);
+        setMonthlyImagesUsed(stored ? parseInt(stored, 10) : 0);
+      } catch {}
+    };
+    window.addEventListener('dmm-image-quota-updated', handleUpdate);
+    return () => window.removeEventListener('dmm-image-quota-updated', handleUpdate);
+  }, []);
+
+  const imageLimit = currentConfig.name === 'Free' ? 10 : currentConfig.name === 'Bronze' ? 50 : currentConfig.name === 'Silver' ? 100 : currentConfig.name === 'Ruby' ? 250 : currentConfig.name === 'Gold' ? 500 : currentConfig.name === 'Diamond' ? 1000 : 5000;
+  const isImageUnlimited = ['Platinum', 'Sapphire', 'Emerald', 'Amethyst', 'Pearl', 'Obsidian', 'Titanium'].includes(currentConfig.name);
+  const isImageQuotaReached = !isImageUnlimited && monthlyImagesUsed >= imageLimit;
 
   const timeDiff = Math.max(0, resetDate.getTime() - now.getTime());
   const daysLeft = Math.floor(timeDiff / (1000 * 60 * 60 * 24));
@@ -103,7 +180,19 @@ export const QuotaView: React.FC<QuotaViewProps> = ({
     hour12: true
   });
 
+  const effectiveCounts = getEffectiveQuotaCounts(quotaCounts);
   const totalItemsUsed =
+    effectiveCounts.videos +
+    (effectiveCounts.shorts || 0) +
+    effectiveCounts.news +
+    effectiveCounts.photos +
+    effectiveCounts.polls +
+    effectiveCounts.quiz +
+    effectiveCounts.pages +
+    effectiveCounts.events +
+    (effectiveCounts.shopping !== undefined ? effectiveCounts.shopping : (effectiveCounts as any).products || 0);
+
+  const rawTotalItems =
     quotaCounts.videos +
     (quotaCounts.shorts || 0) +
     quotaCounts.news +
@@ -143,7 +232,7 @@ export const QuotaView: React.FC<QuotaViewProps> = ({
       id: 'videos',
       label: 'Videos',
       sublabel: 'Embedded & Hosted Video Feeds',
-      used: quotaCounts.videos,
+      used: effectiveCounts.videos,
       limit: currentConfig.limits.videos,
       bytes: quotaSizes.videos,
       icon: Video,
@@ -154,7 +243,7 @@ export const QuotaView: React.FC<QuotaViewProps> = ({
       id: 'shorts',
       label: 'Shorts',
       sublabel: 'Vertical Short-form Videos',
-      used: quotaCounts.shorts || 0,
+      used: effectiveCounts.shorts || 0,
       limit: currentConfig.limits.shorts ?? currentConfig.limits.videos,
       bytes: quotaSizes.shorts || 0,
       icon: Video,
@@ -165,7 +254,7 @@ export const QuotaView: React.FC<QuotaViewProps> = ({
       id: 'news',
       label: 'Showbiz News',
       sublabel: 'Articles, Headlines & Documentaries',
-      used: quotaCounts.news,
+      used: effectiveCounts.news,
       limit: currentConfig.limits.news,
       bytes: quotaSizes.news,
       icon: Newspaper,
@@ -176,7 +265,7 @@ export const QuotaView: React.FC<QuotaViewProps> = ({
       id: 'photos',
       label: 'Photos & Albums',
       sublabel: 'Embedded Galleries & Covers',
-      used: quotaCounts.photos,
+      used: effectiveCounts.photos,
       limit: currentConfig.limits.photos,
       bytes: quotaSizes.photos,
       icon: Film,
@@ -187,7 +276,7 @@ export const QuotaView: React.FC<QuotaViewProps> = ({
       id: 'polls',
       label: 'Polls & Surveys',
       sublabel: 'Audience Voting Modules',
-      used: quotaCounts.polls,
+      used: effectiveCounts.polls,
       limit: currentConfig.limits.polls,
       bytes: quotaSizes.polls,
       icon: BarChart3,
@@ -198,7 +287,7 @@ export const QuotaView: React.FC<QuotaViewProps> = ({
       id: 'quiz',
       label: 'Interactive Quizzes',
       sublabel: 'Trivia & Leaderboard Assessments',
-      used: quotaCounts.quiz,
+      used: effectiveCounts.quiz,
       limit: currentConfig.limits.quiz,
       bytes: quotaSizes.quiz,
       icon: Award,
@@ -209,7 +298,7 @@ export const QuotaView: React.FC<QuotaViewProps> = ({
       id: 'pages',
       label: 'Pages & Hubs',
       sublabel: 'Location Pages & Media Aggregations',
-      used: quotaCounts.pages,
+      used: effectiveCounts.pages,
       limit: currentConfig.limits.pages ?? 10,
       bytes: quotaSizes.pages,
       icon: Layers,
@@ -220,7 +309,7 @@ export const QuotaView: React.FC<QuotaViewProps> = ({
       id: 'events',
       label: 'Events & Coverage',
       sublabel: 'Scheduled Dates & Live Timelines',
-      used: quotaCounts.events,
+      used: effectiveCounts.events,
       limit: currentConfig.limits.events ?? 10,
       bytes: quotaSizes.events,
       icon: Calendar,
@@ -231,12 +320,43 @@ export const QuotaView: React.FC<QuotaViewProps> = ({
       id: 'shopping',
       label: 'Shopping & Merch',
       sublabel: 'E-commerce Products & Store Items',
-      used: quotaCounts.shopping !== undefined ? quotaCounts.shopping : (quotaCounts as any).products || 0,
+      used: effectiveCounts.shopping,
       limit: currentConfig.limits.shopping ?? currentConfig.limits.products ?? 10,
       bytes: quotaSizes.shopping !== undefined ? quotaSizes.shopping : (quotaSizes as any).products || 0,
       icon: ShoppingBag,
       accentColor: 'bg-emerald-600',
       badgeClass: 'bg-emerald-50 text-emerald-700 border-emerald-200'
+    },
+    {
+      id: 'gemini',
+      label: 'Gemini AI Prompts',
+      sublabel: 'Longer Text Narratives & Multilingual Chats / Month',
+      used: (() => {
+        try {
+          const d = new Date();
+          const key = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}`;
+          const stored = localStorage.getItem(`dmm_gemini_monthly_prompts_${key}`) || localStorage.getItem(`dmm_gemini_daily_prompts_${key}`);
+          return stored ? parseInt(stored, 10) : 0;
+        } catch {
+          return 0;
+        }
+      })(),
+      limit: currentConfig.name === 'Free' ? 25 : currentConfig.name === 'Bronze' ? 250 : currentConfig.name === 'Silver' ? 500 : currentConfig.name === 'Ruby' ? 1000 : currentConfig.name === 'Gold' ? 2500 : currentConfig.name === 'Diamond' ? 5000 : 10000,
+      bytes: 0,
+      icon: Sparkles,
+      accentColor: 'bg-amber-500',
+      badgeClass: 'bg-amber-50 text-amber-900 border-amber-300'
+    },
+    {
+      id: 'gemini-images',
+      label: 'Image Tokens',
+      sublabel: 'Gemini 3.1 & Multimodal Visual Generation Tokens / Month',
+      used: monthlyImagesUsed,
+      limit: imageLimit,
+      bytes: 0,
+      icon: Wand2,
+      accentColor: 'bg-violet-600',
+      badgeClass: 'bg-violet-50 text-violet-900 border-violet-300'
     }
   ];
 
@@ -334,6 +454,32 @@ export const QuotaView: React.FC<QuotaViewProps> = ({
                 <h4 className="text-sm font-extrabold text-rose-900">Quota Limit Exceeded</h4>
                 <p className="text-xs text-rose-700 mt-0.5">
                   You have reached your tier total item capacity ({currentConfig.totalItemsLimit} items). Upgrade your plan to increase limits or wait for automatic monthly reset on {formattedDate}.
+                </p>
+              </div>
+            </div>
+            {onNavigateToUpgrade && (
+              <button
+                type="button"
+                onClick={onNavigateToUpgrade}
+                className="px-4 py-2 text-xs font-bold text-white bg-rose-600 hover:bg-rose-700 rounded-xl transition-all shadow-xs cursor-pointer flex items-center gap-1.5 shrink-0 active:scale-95"
+              >
+                <Sparkles size={14} className="text-amber-300" />
+                <span>Upgrade Plan Now</span>
+              </button>
+            )}
+          </div>
+        )}
+
+        {isImageQuotaReached && (
+          <div className="p-4 sm:p-5 bg-rose-50 border border-rose-200/90 rounded-2xl flex flex-col sm:flex-row items-start sm:items-center justify-between gap-3 shadow-2xs">
+            <div className="flex items-center gap-3">
+              <div className="w-10 h-10 rounded-xl bg-rose-100 text-rose-600 flex items-center justify-center shrink-0">
+                <Wand2 size={22} />
+              </div>
+              <div>
+                <h4 className="text-sm font-extrabold text-rose-900">Image tokens quota reached.</h4>
+                <p className="text-xs text-rose-700 mt-0.5">
+                  You have reached your monthly allowance of {imageLimit} image tokens for the {currentConfig.name} Plan. Upgrade to continue generating or wait for the automatic monthly reset.
                 </p>
               </div>
             </div>
@@ -517,7 +663,13 @@ export const QuotaView: React.FC<QuotaViewProps> = ({
                       }`}
                     >
                       {isExceeded && <AlertCircle size={11} className="shrink-0" />}
-                      <span>{isExceeded ? 'Quota Exceeded' : `${percent}%`}</span>
+                      <span>
+                        {isExceeded
+                          ? cat.id === 'gemini-images'
+                            ? 'Image tokens quota reached.'
+                            : 'Quota Exceeded'
+                          : `${percent}%`}
+                      </span>
                     </span>
                   </div>
 
@@ -526,10 +678,10 @@ export const QuotaView: React.FC<QuotaViewProps> = ({
                     <div className="flex justify-between items-baseline text-xs">
                       <span className="font-extrabold text-zinc-900">
                         {cat.used}{' '}
-                        <span className="font-normal text-zinc-400">/ {cat.limit.toLocaleString()}</span>
+                        <span className="font-normal text-zinc-400">/ {cat.limit.toLocaleString()} {cat.id === 'gemini-images' ? 'Tokens' : ''}</span>
                       </span>
                       <span className={`text-[11px] ${isExceeded ? 'text-rose-600 font-bold' : 'text-zinc-500'}`}>
-                        {remaining.toLocaleString()} left
+                        {remaining.toLocaleString()} {cat.id === 'gemini-images' ? 'tokens left' : 'left'}
                       </span>
                     </div>
 
@@ -555,7 +707,17 @@ export const QuotaView: React.FC<QuotaViewProps> = ({
                       }`}
                     >
                       {isExceeded && <AlertCircle size={12} className="shrink-0 text-rose-600" />}
-                      <span>{isExceeded ? 'Quota Limit Exceeded' : isNearLimit ? 'Nearing Limit' : `${remaining.toLocaleString()} Available`}</span>
+                      <span>
+                        {isExceeded
+                          ? cat.id === 'gemini-images'
+                            ? 'Image tokens quota reached.'
+                            : 'Quota Limit Exceeded'
+                          : isNearLimit
+                          ? 'Nearing Limit'
+                          : cat.id === 'gemini-images'
+                          ? `${remaining.toLocaleString()} Image Tokens Available`
+                          : `${remaining.toLocaleString()} Available`}
+                      </span>
                     </span>
                   </div>
                 </div>

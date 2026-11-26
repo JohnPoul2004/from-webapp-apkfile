@@ -394,9 +394,9 @@ export default function DeletedModal({
                           <span className="text-[10px] text-zinc-400">
                             Deleted:{' '}
                             {new Date(
-                              typeof item.deletedAt === 'string'
+                              typeof item.deletedAt === 'string' || typeof item.deletedAt === 'number'
                                 ? item.deletedAt
-                                : item.deletedAt?.toDate
+                                : typeof item.deletedAt?.toDate === 'function'
                                 ? item.deletedAt.toDate()
                                 : Date.now()
                             ).toLocaleDateString()}

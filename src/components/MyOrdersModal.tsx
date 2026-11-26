@@ -445,7 +445,7 @@ export default function MyOrdersModal({
     if (!estimatedDelivery) {
       try {
         let baseDate = Date.now();
-        if (order.createdAt?.toDate) baseDate = order.createdAt.toDate().getTime();
+        if (typeof order.createdAt?.toDate === 'function') baseDate = order.createdAt.toDate().getTime();
         else if (order.createdAt) baseDate = new Date(order.createdAt).getTime();
 
         const eta = new Date(baseDate + 3 * 24 * 60 * 60 * 1000);

@@ -448,14 +448,135 @@ export const getQuotaResetDate = (): Date => {
   return nextMonth;
 };
 
+export const QUOTA_BASELINE_KEY = 'dmm_quota_baseline_counts';
+export const LAST_QUOTA_RESET_KEY = 'dmm_last_quota_reset_date';
+
+export const getLastQuotaResetDate = (): Date | null => {
+  try {
+    const saved = localStorage.getItem(LAST_QUOTA_RESET_KEY);
+    if (saved) {
+      const d = new Date(saved);
+      if (!isNaN(d.getTime())) return d;
+    }
+  } catch (e) {
+    console.error(e);
+  }
+  return null;
+};
+
+export const getQuotaBaselineCounts = (): Record<string, number> => {
+  try {
+    const saved = localStorage.getItem(QUOTA_BASELINE_KEY);
+    if (saved) {
+      return JSON.parse(saved);
+    }
+  } catch (e) {
+    console.error(e);
+  }
+  return {};
+};
+
+export const getEffectiveQuotaCounts = (
+  rawCounts: Partial<{ videos: number; news: number; photos: number; polls: number; quiz: number; shorts: number; products: number; shopping?: number; pages: number; events: number }> | undefined
+) => {
+  const counts = rawCounts || { videos: 0, news: 0, photos: 0, polls: 0, quiz: 0, shorts: 0, products: 0, shopping: 0, pages: 0, events: 0 };
+  const baseline = getQuotaBaselineCounts();
+
+  const shoppingRaw = counts.shopping !== undefined ? counts.shopping : (counts.products || 0);
+  const shoppingBase = baseline.shopping !== undefined ? baseline.shopping : (baseline.products || 0);
+
+  return {
+    videos: Math.max(0, (counts.videos || 0) - (baseline.videos || 0)),
+    news: Math.max(0, (counts.news || 0) - (baseline.news || 0)),
+    photos: Math.max(0, (counts.photos || 0) - (baseline.photos || 0)),
+    polls: Math.max(0, (counts.polls || 0) - (baseline.polls || 0)),
+    quiz: Math.max(0, (counts.quiz || 0) - (baseline.quiz || 0)),
+    shorts: Math.max(0, (counts.shorts || 0) - (baseline.shorts || 0)),
+    products: Math.max(0, (counts.products || 0) - (baseline.products || 0)),
+    shopping: Math.max(0, shoppingRaw - shoppingBase),
+    pages: Math.max(0, (counts.pages || 0) - (baseline.pages || 0)),
+    events: Math.max(0, (counts.events || 0) - (baseline.events || 0)),
+  };
+};
+
+export const checkAndAutoResetQuota = (currentCounts?: Record<string, number>): boolean => {
+  try {
+    const d = new Date();
+    const currentMonthKey = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}`;
+    const autoResetKey = `dmm_auto_quota_reset_${currentMonthKey}`;
+    const isAutoResetDone = localStorage.getItem(autoResetKey) === 'true';
+
+    const savedResetTimestamp = localStorage.getItem(QUOTA_RESET_STORAGE_KEY);
+    const timestamp = savedResetTimestamp ? parseInt(savedResetTimestamp, 10) : 0;
+    const isTimestampExpired = !timestamp || Date.now() >= timestamp;
+
+    if (!isAutoResetDone || isTimestampExpired) {
+      // Automatically reset quota for this month
+      resetQuotaThisMonth(currentCounts);
+      localStorage.setItem(autoResetKey, 'true');
+      return true;
+    }
+  } catch (e) {
+    console.error(e);
+  }
+  return false;
+};
+
+export const resetQuotaThisMonth = (currentCounts?: Record<string, number>): Date => {
+  // 1. Calculate next reset date: exactly 1 month from now
+  const nextMonth = new Date();
+  nextMonth.setMonth(nextMonth.getMonth() + 1);
+
+  try {
+    const d = new Date();
+    const currentMonthKey = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}`;
+    localStorage.setItem(`dmm_auto_quota_reset_${currentMonthKey}`, 'true');
+    localStorage.setItem(QUOTA_RESET_STORAGE_KEY, nextMonth.getTime().toString());
+    localStorage.setItem(LAST_QUOTA_RESET_KEY, new Date().toISOString());
+
+    // 2. Set baseline counts so current month cycle resets back to 0
+    if (currentCounts) {
+      localStorage.setItem(QUOTA_BASELINE_KEY, JSON.stringify(currentCounts));
+    } else {
+      localStorage.removeItem(QUOTA_BASELINE_KEY);
+    }
+
+    // 3. Reset current month Gemini AI prompt usage
+    const monthKey = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}`;
+    const dayKey = `${monthKey}-${String(d.getDate()).padStart(2, '0')}`;
+    localStorage.setItem(`dmm_gemini_monthly_prompts_${monthKey}`, '0');
+    localStorage.setItem(`dmm_gemini_daily_prompts_${monthKey}`, '0');
+    localStorage.setItem(`dmm_gemini_daily_prompts_${dayKey}`, '0');
+
+    // 4. Reset current month Gemini AI image generation tokens usage
+    localStorage.setItem(`dmm_gemini_monthly_images_${monthKey}`, '0');
+    localStorage.setItem(`dmm_gemini_daily_images_${monthKey}`, '0');
+    localStorage.setItem(`dmm_gemini_daily_images_${dayKey}`, '0');
+  } catch (e) {
+    console.error(e);
+  }
+
+  // 5. Broadcast reset events across all components
+  if (typeof window !== 'undefined') {
+    window.dispatchEvent(new CustomEvent('dmm-quota-reset', { detail: { nextResetDate: nextMonth } }));
+    window.dispatchEvent(new Event('dmm-image-quota-updated'));
+    window.dispatchEvent(new Event('dmm-gemini-quota-updated'));
+  }
+
+  return nextMonth;
+};
+
 export const isQuotaLimitExceeded = (
   quotaCounts: Partial<{ videos: number; news: number; photos: number; polls: number; quiz: number; shorts: number; products: number; shopping?: number; pages: number; events: number }> | undefined,
   activeTier: QuotaTierName | undefined,
   categoryKey?: 'videos' | 'news' | 'photos' | 'polls' | 'quiz' | 'shorts' | 'products' | 'shopping' | 'pages' | 'events'
 ): boolean => {
+  // Ensure current month auto-reset has been evaluated
+  checkAndAutoResetQuota(quotaCounts as any);
+
   const tierName = activeTier || 'Free';
   const currentConfig = QUOTA_TIERS[tierName] || QUOTA_TIERS.Free;
-  const counts = quotaCounts || { videos: 0, news: 0, photos: 0, polls: 0, quiz: 0, shorts: 0, products: 0, shopping: 0, pages: 0, events: 0 };
+  const counts = getEffectiveQuotaCounts(quotaCounts);
 
   const shoppingCount = counts.shopping !== undefined ? counts.shopping : (counts.products || 0);
 

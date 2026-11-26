@@ -6,6 +6,7 @@ export type DashboardSection =
   | 'Replay'
   | 'Coding'
   | 'News'
+  | 'Livestream News RTMP'
   | 'Music'
   | 'Movies'
   | 'Idents'
@@ -15,8 +16,10 @@ export type DashboardSection =
   | 'Tech'
   | 'Vlog'
   | 'Smash'
+  | 'Archives'
   | 'Mothers'
   | 'Fathers'
+  | 'Solo Parent'
   | 'Specials'
   | 'Sports'
   | 'Radio 1st'
@@ -43,13 +46,45 @@ export type DashboardSection =
   | 'Settings'
   | 'Activity Log'
   | 'Help'
+  | 'About'
   | 'Community Standards'
   | 'TV Schedule'
   | 'Weather'
   | 'Catch Now'
+  | 'Gemini'
+  | 'Generate AI Image'
+  | 'Games'
+  | 'Timer'
+  | 'Download APK'
   | 'Terms of Service'
   | 'Privacy Policy';
-export type SubTab = 'Videos' | 'Showbiz News' | 'Photos' | 'Polls' | 'Quizzes' | 'Shorts' | 'Products' | 'Shopping';
+export type SubTab =
+  | 'Videos'
+  | 'Showbiz News'
+  | 'Photos'
+  | 'Polls'
+  | 'Quizzes'
+  | 'Shorts'
+  | 'Products'
+  | 'Shopping'
+  | 'Google'
+  | 'X (formerly Twitter)'
+  | 'Instagram'
+  | 'TikTok'
+  | 'Patreon'
+  | 'Twitch'
+  | 'Bilibili'
+  | 'Threads'
+  | 'Dailymotion'
+  | 'Vimeo';
+
+export type AppLanguage =
+  | 'Default Language'
+  | 'English'
+  | 'Tagalog'
+  | 'Cebuano'
+  | 'Ilocano'
+  | 'Pangasinan';
 
 export interface UserProfile {
   uid?: string;
@@ -58,6 +93,7 @@ export interface UserProfile {
   email?: string;
   photoURL?: string;
   quota?: number;
+  language?: string;
   createdAt?: any;
   billingAddress?: {
     street: string;
@@ -112,6 +148,40 @@ export interface EventItem {
   deletedAt?: any;
 }
 
+export type CollaboratorRole = 'Editor' | 'Viewer';
+export type CollaborationStatus = 'Pending' | 'Accepted' | 'Declined';
+
+export interface CollaboratorItem {
+  id: string;
+  email: string;
+  role: CollaboratorRole;
+  status: CollaborationStatus;
+  invitedAt: string;
+  respondedAt?: string;
+  invitedByUid?: string;
+  invitedByEmail?: string;
+  invitedByName?: string;
+}
+
+export interface CollaborationInvite {
+  id: string;
+  itemId: string;
+  colName: string;
+  subTab: SubTab;
+  section: DashboardSection;
+  itemTitle: string;
+  coverPhoto?: string;
+  ownerUid: string;
+  ownerEmail: string;
+  ownerName: string;
+  collaboratorEmail: string;
+  role: CollaboratorRole;
+  status: CollaborationStatus;
+  invitedAt: string;
+  respondedAt?: string;
+  itemSnapshot?: any;
+}
+
 export interface VideoItem {
   id?: string;
   videoUrl: string;
@@ -122,6 +192,10 @@ export interface VideoItem {
   visibility?: string;
   pageLocation?: string;
   eventLocation?: string;
+  collaborators?: CollaboratorItem[];
+  ownerUid?: string;
+  ownerEmail?: string;
+  ownerName?: string;
   createdAt?: any;
 }
 
@@ -135,6 +209,10 @@ export interface ShowbizNewsItem {
   visibility?: string;
   pageLocation?: string;
   eventLocation?: string;
+  collaborators?: CollaboratorItem[];
+  ownerUid?: string;
+  ownerEmail?: string;
+  ownerName?: string;
   createdAt?: any;
 }
 
@@ -147,6 +225,10 @@ export interface ShortItem {
   pageLocation?: string;
   eventLocation?: string;
   section?: DashboardSection;
+  collaborators?: CollaboratorItem[];
+  ownerUid?: string;
+  ownerEmail?: string;
+  ownerName?: string;
   createdAt?: any;
 }
 
@@ -162,7 +244,12 @@ export interface ProductItem {
   pageLocation?: string;
   eventLocation?: string;
   section?: DashboardSection;
+  collaborators?: CollaboratorItem[];
+  ownerUid?: string;
+  ownerEmail?: string;
+  ownerName?: string;
   createdAt?: any;
+  specs?: any;
 }
 
 export interface CartItem {
@@ -216,6 +303,10 @@ export interface PhotoItem {
   visibility?: string;
   pageLocation?: string;
   eventLocation?: string;
+  collaborators?: CollaboratorItem[];
+  ownerUid?: string;
+  ownerEmail?: string;
+  ownerName?: string;
   createdAt?: any;
 }
 
@@ -235,6 +326,10 @@ export interface PollItem {
   visibility?: string;
   pageLocation?: string;
   eventLocation?: string;
+  collaborators?: CollaboratorItem[];
+  ownerUid?: string;
+  ownerEmail?: string;
+  ownerName?: string;
   createdAt?: any;
 }
 
@@ -261,10 +356,14 @@ export interface QuizItem {
   visibility?: string;
   pageLocation?: string;
   eventLocation?: string;
+  collaborators?: CollaboratorItem[];
+  ownerUid?: string;
+  ownerEmail?: string;
+  ownerName?: string;
   createdAt?: any;
 }
 
-export type EmbedPlatform = 'YouTube' | 'Facebook' | 'Instagram' | 'Threads' | 'Dailymotion' | 'Slideshow Photos' | 'Image';
+export type EmbedPlatform = 'YouTube' | 'Facebook' | 'Instagram' | 'Threads' | 'Dailymotion' | 'Slideshow Photos' | 'Image' | 'Text';
 
 export type QuotaTierName =
   | 'Free'
@@ -293,6 +392,7 @@ export interface QuotaTierLimits {
   pages: number;
   events: number;
   tags: number;
+  images?: number;
 }
 
 export type BillingCycle = 'weekly' | 'monthly' | 'yearly' | 'lifetime';
@@ -318,12 +418,23 @@ export interface QuotaTierConfig {
   isPopular?: boolean;
 }
 
+export interface CatchNowOptionTranslation {
+  id: string;
+  language: string;
+  title?: string;
+  description: string;
+}
+
 export interface CatchNowOption {
   id?: string;
   optionNumber: number | string;
   title: string;
   description: string;
   gongManEnabled?: boolean;
+  gongMenEnabled?: boolean;
+  gongStrikeEnabled?: boolean;
+  gongHitEnabled?: boolean;
+  translations?: CatchNowOptionTranslation[];
 }
 
 export interface CatchNowItem {
@@ -333,6 +444,7 @@ export interface CatchNowItem {
   authorEmail?: string;
   title: string;
   story: string;
+  storyAlternateEnabled?: boolean;
   date: string;
   time?: string;
   category?: string;

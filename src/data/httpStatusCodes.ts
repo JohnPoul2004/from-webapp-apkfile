@@ -1,4 +1,4 @@
-export type HttpStatusClass = '1xx' | '2xx' | '3xx' | '4xx' | '5xx';
+export type HttpStatusClass = '1xx' | '2xx' | '3xx' | '4xx' | '5xx' | '6xx' | '7xx' | '8xx';
 
 export interface HttpStatusCodeItem {
   code: number;
@@ -150,12 +150,32 @@ export const ALL_HTTP_STATUS_CODES: HttpStatusCodeItem[] = [
     badgeColor: 'bg-emerald-50 text-emerald-700 border-emerald-200'
   },
   {
+    code: 218,
+    name: 'This Is Fine',
+    category: '2xx',
+    categoryName: '2xx Success',
+    summary: 'Apache Extension: Used internally to catch errors in pass-through middleware.',
+    rfc: 'Apache Unofficial Extension',
+    iconType: 'success',
+    badgeColor: 'bg-emerald-50 text-emerald-700 border-emerald-200'
+  },
+  {
     code: 226,
     name: 'IM Used',
     category: '2xx',
     categoryName: '2xx Success',
     summary: 'Server fulfilled GET request; response is a representation of one or more instance-manipulations.',
     rfc: 'RFC 3229 §10.4.1',
+    iconType: 'success',
+    badgeColor: 'bg-emerald-50 text-emerald-700 border-emerald-200'
+  },
+  {
+    code: 230,
+    name: 'Atomic Request Completed',
+    category: '2xx',
+    categoryName: '2xx Success',
+    summary: 'OData Enterprise Extension: Batch atomic transaction operation completed successfully.',
+    rfc: 'OData Enterprise Extension',
     iconType: 'success',
     badgeColor: 'bg-emerald-50 text-emerald-700 border-emerald-200'
   },
@@ -220,6 +240,16 @@ export const ALL_HTTP_STATUS_CODES: HttpStatusCodeItem[] = [
     categoryName: '3xx Redirection',
     summary: 'Defined in older specs: requested resource must be accessed through designated proxy.',
     rfc: 'RFC 9110 §15.4.6',
+    iconType: 'redirect',
+    badgeColor: 'bg-purple-50 text-purple-700 border-purple-200'
+  },
+  {
+    code: 306,
+    name: 'Switch Proxy',
+    category: '3xx',
+    categoryName: '3xx Redirection',
+    summary: 'Historical HTTP/1.1 specification code: subsequent requests should use specified proxy.',
+    rfc: 'RFC 2616 §10.3.7 (Historical)',
     iconType: 'redirect',
     badgeColor: 'bg-purple-50 text-purple-700 border-purple-200'
   },
@@ -528,12 +558,162 @@ export const ALL_HTTP_STATUS_CODES: HttpStatusCodeItem[] = [
     badgeColor: 'bg-amber-50 text-amber-800 border-amber-200'
   },
   {
+    code: 419,
+    name: 'Page Expired (CSRF Token Expired)',
+    category: '4xx',
+    categoryName: '4xx Client Error',
+    summary: 'Laravel / Web Framework: CSRF anti-forgery token missing or session expired.',
+    rfc: 'Laravel Web Extension',
+    iconType: 'solo_parent',
+    badgeColor: 'bg-amber-50 text-amber-800 border-amber-200'
+  },
+  {
+    code: 420,
+    name: 'Enhance Your Calm / Method Failure',
+    category: '4xx',
+    categoryName: '4xx Client Error',
+    summary: 'Twitter / Spring Framework: Rate limit tier restriction or Spring method execution failure.',
+    rfc: 'Twitter / Spring Extension',
+    iconType: 'solo_parent',
+    badgeColor: 'bg-amber-50 text-amber-800 border-amber-200'
+  },
+  {
+    code: 430,
+    name: 'Request Header Fields Too Large (Shopify)',
+    category: '4xx',
+    categoryName: '4xx Client Error',
+    summary: 'Shopify / E-Commerce Gateway: API request header burst quota exceeded.',
+    rfc: 'Shopify API Extension',
+    iconType: 'solo_parent',
+    badgeColor: 'bg-amber-50 text-amber-800 border-amber-200'
+  },
+  {
+    code: 440,
+    name: 'Login Timeout',
+    category: '4xx',
+    categoryName: '4xx Client Error',
+    summary: 'Microsoft IIS / OWA: Client session authentication token expired.',
+    rfc: 'Microsoft IIS Extension',
+    iconType: 'solo_parent',
+    badgeColor: 'bg-amber-50 text-amber-800 border-amber-200'
+  },
+  {
+    code: 444,
+    name: 'No Response',
+    category: '4xx',
+    categoryName: '4xx Client Error',
+    summary: 'Nginx Extension: Server closed HTTP connection without returning headers to client.',
+    rfc: 'Nginx Server Extension',
+    iconType: 'solo_parent',
+    badgeColor: 'bg-amber-50 text-amber-800 border-amber-200'
+  },
+  {
+    code: 449,
+    name: 'Retry With',
+    category: '4xx',
+    categoryName: '4xx Client Error',
+    summary: 'Microsoft IIS Extension: Request cannot be fulfilled without supplying mandatory parameters.',
+    rfc: 'Microsoft IIS Extension',
+    iconType: 'solo_parent',
+    badgeColor: 'bg-amber-50 text-amber-800 border-amber-200'
+  },
+  {
+    code: 450,
+    name: 'Blocked by Windows Parental Controls',
+    category: '4xx',
+    categoryName: '4xx Client Error',
+    summary: 'Microsoft Extension: Access to URI target blocked by parental content controls.',
+    rfc: 'Microsoft Extension',
+    iconType: 'solo_parent',
+    badgeColor: 'bg-amber-50 text-amber-800 border-amber-200'
+  },
+  {
     code: 451,
     name: 'Unavailable For Legal Reasons',
     category: '4xx',
     categoryName: '4xx Client Error',
     summary: 'Access to resource is denied as consequence of a legal demand, court order, or censorship.',
     rfc: 'RFC 7725',
+    iconType: 'solo_parent',
+    badgeColor: 'bg-amber-50 text-amber-800 border-amber-200'
+  },
+  {
+    code: 460,
+    name: 'Client Closed Connection Prematurely',
+    category: '4xx',
+    categoryName: '4xx Client Error',
+    summary: 'AWS ALB / Elastic Load Balancing: Client closed connection before load balancer responded.',
+    rfc: 'AWS Cloud Extension',
+    iconType: 'solo_parent',
+    badgeColor: 'bg-amber-50 text-amber-800 border-amber-200'
+  },
+  {
+    code: 463,
+    name: 'Too Many X-Forwarded-For Headers',
+    category: '4xx',
+    categoryName: '4xx Client Error',
+    summary: 'AWS ALB: Request contained more than 30 X-Forwarded-For proxy hop IP addresses.',
+    rfc: 'AWS Cloud Extension',
+    iconType: 'solo_parent',
+    badgeColor: 'bg-amber-50 text-amber-800 border-amber-200'
+  },
+  {
+    code: 494,
+    name: 'Request Header Too Large',
+    category: '4xx',
+    categoryName: '4xx Client Error',
+    summary: 'Nginx Extension: Client sent HTTP request headers exceeding configured buffer size.',
+    rfc: 'Nginx Extension',
+    iconType: 'solo_parent',
+    badgeColor: 'bg-amber-50 text-amber-800 border-amber-200'
+  },
+  {
+    code: 495,
+    name: 'SSL Certificate Error',
+    category: '4xx',
+    categoryName: '4xx Client Error',
+    summary: 'Nginx Extension: Client provided invalid SSL client certificate during handshake.',
+    rfc: 'Nginx Extension',
+    iconType: 'solo_parent',
+    badgeColor: 'bg-amber-50 text-amber-800 border-amber-200'
+  },
+  {
+    code: 496,
+    name: 'SSL Certificate Required',
+    category: '4xx',
+    categoryName: '4xx Client Error',
+    summary: 'Nginx Extension: Client failed to supply mandatory client SSL certificate.',
+    rfc: 'Nginx Extension',
+    iconType: 'solo_parent',
+    badgeColor: 'bg-amber-50 text-amber-800 border-amber-200'
+  },
+  {
+    code: 497,
+    name: 'HTTP Request Sent to HTTPS Port',
+    category: '4xx',
+    categoryName: '4xx Client Error',
+    summary: 'Nginx Extension: Client sent unencrypted HTTP request to SSL/TLS encrypted HTTPS port.',
+    rfc: 'Nginx Extension',
+    iconType: 'solo_parent',
+    badgeColor: 'bg-amber-50 text-amber-800 border-amber-200'
+  },
+  {
+    code: 498,
+    name: 'Invalid Access Token',
+    category: '4xx',
+    categoryName: '4xx Client Error',
+    summary: 'Esri ArcGIS / Auth Extension: OAuth authorization token is expired, malformed, or invalid.',
+    rfc: 'ArcGIS Extension',
+    iconType: 'solo_parent',
+    badgeColor: 'bg-amber-50 text-amber-800 border-amber-200'
+  },
+  {
+    code: 499,
+    name: 'Client Closed Request',
+    category: '4xx',
+    categoryName: '4xx Client Error',
+    summary: 'Nginx Extension: Client closed HTTP connection while server was processing request.',
+    rfc: 'Nginx Extension',
     iconType: 'solo_parent',
     badgeColor: 'bg-amber-50 text-amber-800 border-amber-200'
   },
@@ -650,5 +830,437 @@ export const ALL_HTTP_STATUS_CODES: HttpStatusCodeItem[] = [
     rfc: 'RFC 6585 §6',
     iconType: 'parents',
     badgeColor: 'bg-rose-50 text-rose-800 border-rose-200'
+  },
+  {
+    code: 520,
+    name: 'Web Server Returned an Unknown Error',
+    category: '5xx',
+    categoryName: '5xx Server Error',
+    summary: 'Cloudflare / Reverse Proxy: Origin server returned an empty, unknown, or unexpected response to proxy.',
+    rfc: 'Cloudflare Extension',
+    iconType: 'parents',
+    badgeColor: 'bg-rose-50 text-rose-800 border-rose-200'
+  },
+  {
+    code: 521,
+    name: 'Web Server Is Down',
+    category: '5xx',
+    categoryName: '5xx Server Error',
+    summary: 'Cloudflare / Reverse Proxy: Origin web server refused connection on port 80 or 443.',
+    rfc: 'Cloudflare Extension',
+    iconType: 'parents',
+    badgeColor: 'bg-rose-50 text-rose-800 border-rose-200'
+  },
+  {
+    code: 522,
+    name: 'Connection Timed Out',
+    category: '5xx',
+    categoryName: '5xx Server Error',
+    summary: 'Cloudflare / Reverse Proxy: TCP handshake with origin web server timed out after 15 seconds.',
+    rfc: 'Cloudflare Extension',
+    iconType: 'parents',
+    badgeColor: 'bg-rose-50 text-rose-800 border-rose-200'
+  },
+  {
+    code: 523,
+    name: 'Origin Is Unreachable',
+    category: '5xx',
+    categoryName: '5xx Server Error',
+    summary: 'Cloudflare / Reverse Proxy: Proxy could not reach origin server due to DNS failure or routing issue.',
+    rfc: 'Cloudflare Extension',
+    iconType: 'parents',
+    badgeColor: 'bg-rose-50 text-rose-800 border-rose-200'
+  },
+  {
+    code: 524,
+    name: 'A Timeout Occurred',
+    category: '5xx',
+    categoryName: '5xx Server Error',
+    summary: 'Cloudflare / Reverse Proxy: Connection established, but origin server failed to send HTTP response in time.',
+    rfc: 'Cloudflare Extension',
+    iconType: 'parents',
+    badgeColor: 'bg-rose-50 text-rose-800 border-rose-200'
+  },
+  {
+    code: 525,
+    name: 'SSL Handshake Failed',
+    category: '5xx',
+    categoryName: '5xx Server Error',
+    summary: 'Cloudflare / Reverse Proxy: TLS/SSL handshake between reverse proxy and origin web server failed.',
+    rfc: 'Cloudflare Extension',
+    iconType: 'parents',
+    badgeColor: 'bg-rose-50 text-rose-800 border-rose-200'
+  },
+  {
+    code: 526,
+    name: 'Invalid SSL Certificate',
+    category: '5xx',
+    categoryName: '5xx Server Error',
+    summary: 'Cloudflare / Reverse Proxy: SSL certificate on origin web server is untrusted, expired, or invalid.',
+    rfc: 'Cloudflare Extension',
+    iconType: 'parents',
+    badgeColor: 'bg-rose-50 text-rose-800 border-rose-200'
+  },
+  {
+    code: 527,
+    name: 'Railgun Listener Error',
+    category: '5xx',
+    categoryName: '5xx Server Error',
+    summary: 'Cloudflare / Reverse Proxy: Interrupted connection between Cloudflare edge server and WAN optimization listener.',
+    rfc: 'Cloudflare Extension',
+    iconType: 'parents',
+    badgeColor: 'bg-rose-50 text-rose-800 border-rose-200'
+  },
+  {
+    code: 529,
+    name: 'Site is Overloaded',
+    category: '5xx',
+    categoryName: '5xx Server Error',
+    summary: 'Origin server is experiencing peak concurrency load and temporarily shedding traffic.',
+    rfc: 'Qualtrics / Cloud Extension',
+    iconType: 'parents',
+    badgeColor: 'bg-rose-50 text-rose-800 border-rose-200'
+  },
+  {
+    code: 530,
+    name: 'Site is Frozen',
+    category: '5xx',
+    categoryName: '5xx Server Error',
+    summary: 'Cloud Host Extension: Access to origin platform frozen due to inactivity or billing administrative freeze.',
+    rfc: 'Pantheon / Cloud Extension',
+    iconType: 'parents',
+    badgeColor: 'bg-rose-50 text-rose-800 border-rose-200'
+  },
+  {
+    code: 598,
+    name: 'Network Read Timeout Error',
+    category: '5xx',
+    categoryName: '5xx Server Error',
+    summary: 'Informal Proxy Extension: Network read timeout occurred behind the HTTP proxy client gateway.',
+    rfc: 'Proxy Informal Extension',
+    iconType: 'parents',
+    badgeColor: 'bg-rose-50 text-rose-800 border-rose-200'
+  },
+  {
+    code: 599,
+    name: 'Network Connect Timeout Error',
+    category: '5xx',
+    categoryName: '5xx Server Error',
+    summary: 'Informal Proxy Extension: Network connection timeout occurred behind the HTTP proxy client gateway.',
+    rfc: 'Proxy Informal Extension',
+    iconType: 'parents',
+    badgeColor: 'bg-rose-50 text-rose-800 border-rose-200'
+  },
+
+  // ==========================================
+  // 6xx Unofficial Edge & Proxy Extensions
+  // ==========================================
+  {
+    code: 600,
+    name: 'Unparseable Response Headers',
+    category: '6xx',
+    categoryName: '6xx Edge Proxy Extension',
+    summary: 'Squid Proxy / Edge Gateway: Received malformed or corrupt response headers from origin.',
+    rfc: 'Squid Proxy Extension',
+    iconType: 'info',
+    badgeColor: 'bg-indigo-50 text-indigo-800 border-indigo-200'
+  },
+  {
+    code: 601,
+    name: 'Invalid Request Protocol',
+    category: '6xx',
+    categoryName: '6xx Edge Proxy Extension',
+    summary: 'Edge Proxy: Request protocol or payload framing violated edge gateway rules.',
+    rfc: 'Edge Extension',
+    iconType: 'info',
+    badgeColor: 'bg-indigo-50 text-indigo-800 border-indigo-200'
+  },
+  {
+    code: 602,
+    name: 'Missing Host Header',
+    category: '6xx',
+    categoryName: '6xx Edge Proxy Extension',
+    summary: 'Edge Proxy: Mandatory HTTP/1.1 Host header was omitted by client request.',
+    rfc: 'Edge Extension',
+    iconType: 'info',
+    badgeColor: 'bg-indigo-50 text-indigo-800 border-indigo-200'
+  },
+  {
+    code: 603,
+    name: 'Connection Reset By Peer',
+    category: '6xx',
+    categoryName: '6xx Edge Proxy Extension',
+    summary: 'Edge Gateway: Connection was prematurely reset by origin web server or upstream peer.',
+    rfc: 'Edge Extension',
+    iconType: 'info',
+    badgeColor: 'bg-indigo-50 text-indigo-800 border-indigo-200'
+  },
+  {
+    code: 604,
+    name: 'Security Policy Violation',
+    category: '6xx',
+    categoryName: '6xx Edge Proxy Extension',
+    summary: 'Web Application Firewall (WAF): Request blocked due to security rule assertion.',
+    rfc: 'WAF Extension',
+    iconType: 'info',
+    badgeColor: 'bg-indigo-50 text-indigo-800 border-indigo-200'
+  },
+  {
+    code: 605,
+    name: 'Content Inspection Blocked',
+    category: '6xx',
+    categoryName: '6xx Edge Proxy Extension',
+    summary: 'Deep Packet Inspection Gateway: Request payload rejected by security filter scanner.',
+    rfc: 'Edge Security Extension',
+    iconType: 'info',
+    badgeColor: 'bg-indigo-50 text-indigo-800 border-indigo-200'
+  },
+
+  // ==========================================
+  // 7xx Developer Runtime & Compiler Extensions
+  // ==========================================
+  {
+    code: 701,
+    name: 'Inexplicable Runtime State',
+    category: '7xx',
+    categoryName: '7xx Developer Extension',
+    summary: 'Developer Spec: Execution reached an inexpressible or logically contradictory runtime state.',
+    rfc: '7xx Extension Spec',
+    iconType: 'info',
+    badgeColor: 'bg-teal-50 text-teal-800 border-teal-200'
+  },
+  {
+    code: 702,
+    name: 'Unpossible Operation',
+    category: '7xx',
+    categoryName: '7xx Developer Extension',
+    summary: 'Developer Spec: Attempted execution of an impossible control flow branch.',
+    rfc: '7xx Extension Spec',
+    iconType: 'info',
+    badgeColor: 'bg-teal-50 text-teal-800 border-teal-200'
+  },
+  {
+    code: 703,
+    name: 'Known Unknowns Failure',
+    category: '7xx',
+    categoryName: '7xx Developer Extension',
+    summary: 'Developer Spec: Handled failure state within predicted unknown parameters.',
+    rfc: '7xx Extension Spec',
+    iconType: 'info',
+    badgeColor: 'bg-teal-50 text-teal-800 border-teal-200'
+  },
+  {
+    code: 704,
+    name: 'Unknown Unknowns Failure',
+    category: '7xx',
+    categoryName: '7xx Developer Extension',
+    summary: 'Developer Spec: Unexpected exception outside predicted application failure parameters.',
+    rfc: '7xx Extension Spec',
+    iconType: 'info',
+    badgeColor: 'bg-teal-50 text-teal-800 border-teal-200'
+  },
+  {
+    code: 720,
+    name: 'Unhandled Exception',
+    category: '7xx',
+    categoryName: '7xx Developer Extension',
+    summary: 'Compiler / Runtime: Fatal unhandled exception thrown in main thread context.',
+    rfc: 'Runtime Extension',
+    iconType: 'info',
+    badgeColor: 'bg-teal-50 text-teal-800 border-teal-200'
+  },
+  {
+    code: 721,
+    name: 'Unhandled Promise Rejection',
+    category: '7xx',
+    categoryName: '7xx Developer Extension',
+    summary: 'Async Runtime: Asynchronous Promise rejected without an attached .catch() handler.',
+    rfc: 'Async Spec',
+    iconType: 'info',
+    badgeColor: 'bg-teal-50 text-teal-800 border-teal-200'
+  },
+  {
+    code: 722,
+    name: 'Thread Deadlock Detected',
+    category: '7xx',
+    categoryName: '7xx Developer Extension',
+    summary: 'Multithread Engine: Circular dependency lock detected across worker threads.',
+    rfc: 'Threading Spec',
+    iconType: 'info',
+    badgeColor: 'bg-teal-50 text-teal-800 border-teal-200'
+  },
+  {
+    code: 723,
+    name: 'Memory Allocation Failure (OOM)',
+    category: '7xx',
+    categoryName: '7xx Developer Extension',
+    summary: 'Process Heap: Engine memory heap limit exceeded (Out of Memory error).',
+    rfc: 'Heap Spec',
+    iconType: 'info',
+    badgeColor: 'bg-teal-50 text-teal-800 border-teal-200'
+  },
+  {
+    code: 724,
+    name: 'Stack Overflow Exception',
+    category: '7xx',
+    categoryName: '7xx Developer Extension',
+    summary: 'Call Stack: Unbounded recursive function calls exceeded maximum call stack depth.',
+    rfc: 'Stack Spec',
+    iconType: 'info',
+    badgeColor: 'bg-teal-50 text-teal-800 border-teal-200'
+  },
+  {
+    code: 725,
+    name: 'Null Pointer Dereference',
+    category: '7xx',
+    categoryName: '7xx Developer Extension',
+    summary: 'Type Runtime: Attempted property evaluation on null or undefined reference.',
+    rfc: 'Runtime Spec',
+    iconType: 'info',
+    badgeColor: 'bg-teal-50 text-teal-800 border-teal-200'
+  },
+  {
+    code: 726,
+    name: 'Strict Type Mismatch',
+    category: '7xx',
+    categoryName: '7xx Developer Extension',
+    summary: 'TypeScript Compiler: Strict type checking assertion failed during invocation.',
+    rfc: 'Compiler Spec',
+    iconType: 'info',
+    badgeColor: 'bg-teal-50 text-teal-800 border-teal-200'
+  },
+  {
+    code: 750,
+    name: 'Syntax Parsing Error',
+    category: '7xx',
+    categoryName: '7xx Developer Extension',
+    summary: 'AST Parser: Source code formatting or syntax error prevented AST compilation.',
+    rfc: 'Parser Spec',
+    iconType: 'info',
+    badgeColor: 'bg-teal-50 text-teal-800 border-teal-200'
+  },
+  {
+    code: 780,
+    name: 'Computer Says No',
+    category: '7xx',
+    categoryName: '7xx Developer Extension',
+    summary: 'Automated Rule Engine: Execution explicitly vetoed by policy verification runner.',
+    rfc: 'Policy Spec',
+    iconType: 'info',
+    badgeColor: 'bg-teal-50 text-teal-800 border-teal-200'
+  },
+  {
+    code: 799,
+    name: 'End of the Universe',
+    category: '7xx',
+    categoryName: '7xx Developer Extension',
+    summary: 'Terminal Exit: Fatal application exit state halting process execution runner.',
+    rfc: 'Terminal Spec',
+    iconType: 'info',
+    badgeColor: 'bg-teal-50 text-teal-800 border-teal-200'
+  },
+
+  // ==========================================
+  // 8xx Enterprise & Microservice Extensions
+  // ==========================================
+  {
+    code: 800,
+    name: 'Custom Application Exception',
+    category: '8xx',
+    categoryName: '8xx Enterprise Extension',
+    summary: 'Enterprise Gateway: Domain-specific unhandled business rule failure.',
+    rfc: 'Enterprise Spec',
+    iconType: 'info',
+    badgeColor: 'bg-cyan-50 text-cyan-800 border-cyan-200'
+  },
+  {
+    code: 801,
+    name: 'Invalid API Contract Schema',
+    category: '8xx',
+    categoryName: '8xx Enterprise Extension',
+    summary: 'API Gateway: Payload schema validation failed against OpenAPI contract spec.',
+    rfc: 'OpenAPI Spec',
+    iconType: 'info',
+    badgeColor: 'bg-cyan-50 text-cyan-800 border-cyan-200'
+  },
+  {
+    code: 802,
+    name: 'Service Mesh Route Failure',
+    category: '8xx',
+    categoryName: '8xx Enterprise Extension',
+    summary: 'Service Mesh (Istio/Kubernetes): Pod routing or cluster sidecar proxy lookup failed.',
+    rfc: 'Mesh Spec',
+    iconType: 'info',
+    badgeColor: 'bg-cyan-50 text-cyan-800 border-cyan-200'
+  },
+  {
+    code: 803,
+    name: 'Tenant Isolation Boundary Restriction',
+    category: '8xx',
+    categoryName: '8xx Enterprise Extension',
+    summary: 'Multi-Tenant Architecture: Cross-tenant data boundary access attempt rejected.',
+    rfc: 'Tenant Spec',
+    iconType: 'info',
+    badgeColor: 'bg-cyan-50 text-cyan-800 border-cyan-200'
+  },
+  {
+    code: 804,
+    name: 'Enterprise Tier Rate Exceeded',
+    category: '8xx',
+    categoryName: '8xx Enterprise Extension',
+    summary: 'Enterprise Quota Manager: Organization tier throughput burst limit exhausted.',
+    rfc: 'Quota Spec',
+    iconType: 'info',
+    badgeColor: 'bg-cyan-50 text-cyan-800 border-cyan-200'
+  },
+  {
+    code: 805,
+    name: 'Feature Flag Disabled',
+    category: '8xx',
+    categoryName: '8xx Enterprise Extension',
+    summary: 'Feature Toggle: Requested feature toggle is currently disabled for this tenant.',
+    rfc: 'Toggle Spec',
+    iconType: 'info',
+    badgeColor: 'bg-cyan-50 text-cyan-800 border-cyan-200'
+  },
+  {
+    code: 806,
+    name: 'Database Circuit Breaker Open',
+    category: '8xx',
+    categoryName: '8xx Enterprise Extension',
+    summary: 'Resilience Engine: Connection pool circuit breaker tripped due to database latency.',
+    rfc: 'Resilience Spec',
+    iconType: 'info',
+    badgeColor: 'bg-cyan-50 text-cyan-800 border-cyan-200'
+  },
+  {
+    code: 807,
+    name: 'Microservice Dependency Unavailable',
+    category: '8xx',
+    categoryName: '8xx Enterprise Extension',
+    summary: 'Distributed Architecture: Downstream internal gRPC/REST microservice is unreachable.',
+    rfc: 'RPC Spec',
+    iconType: 'info',
+    badgeColor: 'bg-cyan-50 text-cyan-800 border-cyan-200'
+  },
+  {
+    code: 808,
+    name: 'Distributed Lock Contention',
+    category: '8xx',
+    categoryName: '8xx Enterprise Extension',
+    summary: 'Redis/ZooKeeper Lock: Distributed mutex contention timeout acquiring resource lock.',
+    rfc: 'Mutex Spec',
+    iconType: 'info',
+    badgeColor: 'bg-cyan-50 text-cyan-800 border-cyan-200'
+  },
+  {
+    code: 809,
+    name: 'Event Queue Capacity Overflow',
+    category: '8xx',
+    categoryName: '8xx Enterprise Extension',
+    summary: 'Message Broker (Kafka/RabbitMQ): Ingestion queue topic backpressure limit reached.',
+    rfc: 'Broker Spec',
+    iconType: 'info',
+    badgeColor: 'bg-cyan-50 text-cyan-800 border-cyan-200'
   }
 ];

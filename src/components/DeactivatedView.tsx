@@ -79,7 +79,7 @@ export default function DeactivatedView({ userId, onReactivate, onLogout }: Deac
         </div>
 
         <p className="text-[11px] text-zinc-400 dark:text-zinc-500 italic">
-          All your videos, news, photos, polls, and events are safe and will be visible again once you reactivate.
+          All your videos, news, photos, polls, quizzes, shorts, and products are safe and will not be deleted.
         </p>
       </motion.div>
     </div>

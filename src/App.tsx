@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useMemo, useRef } from 'react';
+import React, { useState, useEffect, useMemo, useRef, useCallback } from 'react';
 import {
   Mail,
   Lock,
@@ -57,7 +57,10 @@ import {
   Calendar,
   Search,
   HelpCircle,
+  Info,
   Camera,
+  Globe,
+  Languages,
   Loader2,
   Sun,
   Moon,
@@ -73,7 +76,26 @@ import {
   CloudSun,
   PlayCircle,
   ChevronDown,
-  SlidersHorizontal
+  ChevronLeft,
+  ChevronRight,
+  SlidersHorizontal,
+  Palette,
+  Check,
+  Wand2,
+  Copy,
+  Archive,
+  Wifi,
+  WifiOff,
+  ArrowUpDown,
+  CheckSquare,
+  Square,
+  LayoutGrid,
+  Grid3X3,
+  List,
+  RefreshCw,
+  Timer,
+  Smartphone,
+  Download
 } from 'lucide-react';
 import { motion, AnimatePresence } from 'motion/react';
 import {
@@ -98,24 +120,33 @@ import {
   updateDoc,
   deleteField
 } from 'firebase/firestore';
-import { DashboardSection, SubTab, QuotaTierName, UserProfile, CartItem, OrderItem } from './types';
-import { QUOTA_TIERS, getQuotaResetDate, isQuotaLimitExceeded } from './data/quotaTiers';
+import { DashboardSection, SubTab, QuotaTierName, UserProfile, CartItem, OrderItem, AppLanguage, CollaborationInvite } from './types';
+import { QUOTA_TIERS, getQuotaResetDate, isQuotaLimitExceeded, checkAndAutoResetQuota } from './data/quotaTiers';
 import CreateModal from './components/CreateModal';
 import DeletedModal from './components/DeletedModal';
 import ItemDetailModal from './components/ItemDetailModal';
 import MyCartModal from './components/MyCartModal';
 import MyOrdersModal from './components/MyOrdersModal';
 import FirestoreRulesModal from './components/FirestoreRulesModal';
+import CollaborationInvitesModal from './components/CollaborationInvitesModal';
 import { QuotaView } from './components/QuotaView';
 import { UpgradeView } from './components/UpgradeView';
 import { HelpView } from './components/HelpView';
+import { AboutView } from './components/AboutView';
 import { ActivityLogView } from './components/ActivityLogView';
 import { HighlightText } from './components/HighlightText';
 import { ExportDataSection } from './components/ExportDataSection';
 import { TagFilterBar } from './components/TagFilterBar';
 import { TagManagerModal } from './components/TagManagerModal';
 import { ProfilePictureHistoryModal, ProfilePictureHistoryItem } from './components/ProfilePictureHistoryModal';
-import ItemCard from './components/ItemCard';
+import ItemCard, { ItemCardSkeleton, ItemCardSkeletonGrid } from './components/ItemCard';
+import BulkActionBar from './components/BulkActionBar';
+import BulkTagModal from './components/BulkTagModal';
+import BulkVisibilityModal from './components/BulkVisibilityModal';
+import BulkDeleteModal from './components/BulkDeleteModal';
+import BulkPrintModal from './components/BulkPrintModal';
+import SwitchAccountModal from './components/SwitchAccountModal';
+import AddAccountModal from './components/AddAccountModal';
 import { getTagStyle } from './utils/tagHelper';
 import GetStartedTour from './components/GetStartedTour';
 import PagesEventsManager from './components/PagesEventsManager';
@@ -125,18 +156,32 @@ import CommunityStandardsView from './components/CommunityStandardsView';
 import TVScheduleView from './components/TVScheduleView';
 import { WeatherSection } from './components/WeatherSection';
 import { CatchNowView } from './components/CatchNowView';
+import { GeminiView } from './components/GeminiView';
+import { GenerateAIImageView } from './components/GenerateAIImageView';
+import { GamesView } from './components/GamesView';
+import { TimerView } from './components/TimerView';
+import DownloadApkView from './components/DownloadApkView';
+import { TopContentBreakdownWidget } from './components/TopContentBreakdownWidget';
+import { OfflineToast, triggerOfflineSimulation, useNetworkStatus } from './components/OfflineToast';
 import {
   handleFirestoreError,
   OperationType,
   getLocalItems,
   getDeletedLocalItems,
+  saveLocalItem,
   deleteLocalItem,
   saveDeletedLocalItem,
   isPermissionDeniedError
 } from './utils/firestoreHelper';
+import {
+  MAX_COLLABORATION_INVITES,
+  loadCollaborationInvitesForUser,
+  fetchAcceptedSharedItems,
+  getUserCollaborationRole
+} from './utils/collaborationHelper';
 import { logActivity } from './utils/activityLogger';
 import { getVideoThumbnail, getVideoDomain } from './utils/videoHelper';
-import { getRelativeTime } from './utils/dateHelper';
+import { getRelativeTime, getGreeting } from './utils/dateHelper';
 import { optimizePayloadForFirestore, getEstimatedByteSize, readFileAsOptimizedDataUrl } from './utils/imageHelper';
 import {
   verifyBeforeUpdateEmail,
@@ -188,6 +233,49 @@ function isValidLuhnCard(cardNumber: string): boolean {
 
 const SUB_TABS: SubTab[] = ['Videos', 'Showbiz News', 'Photos', 'Polls', 'Quizzes', 'Shorts', 'Products'];
 
+const SOLO_PARENT_SUB_TABS: SubTab[] = [
+  'Google',
+  'X (formerly Twitter)',
+  'Instagram',
+  'TikTok',
+  'Patreon',
+  'Twitch',
+  'Bilibili',
+  'Threads',
+  'Dailymotion',
+  'Vimeo'
+];
+
+export interface SubTabUsageRecord {
+  count: number;
+  lastInteractedAt: number;
+}
+export type SubTabsUsageMap = Record<string, SubTabUsageRecord>;
+
+const loadSubTabsUsage = (): SubTabsUsageMap => {
+  try {
+    const saved = localStorage.getItem('dmm_subtabs_usage_frequency');
+    if (!saved) return {};
+    const parsed = JSON.parse(saved);
+    const result: SubTabsUsageMap = {};
+    for (const [key, val] of Object.entries(parsed)) {
+      if (typeof val === 'number') {
+        result[key] = { count: val, lastInteractedAt: Date.now() };
+      } else if (val && typeof val === 'object' && typeof (val as any).count === 'number') {
+        result[key] = {
+          count: (val as any).count,
+          lastInteractedAt: (val as any).lastInteractedAt || Date.now(),
+        };
+      }
+    }
+    return result;
+  } catch (err) {
+    console.error('Error loading sub-tabs usage frequency:', err);
+    return {};
+  }
+};
+
+
 export const COMMUNITY_STANDARDS_SECTIONS = [
   'Copyright',
   'Community Standards',
@@ -231,6 +319,1103 @@ const getItemLabel = (tab: SubTab): string => {
   }
 };
 
+// 1st Widget Component for Solo Parent - Google Section
+const SoloParentGoogleWidgetOne: React.FC = () => {
+  const [showPassword, setShowPassword] = useState(false);
+  const [copiedEmail, setCopiedEmail] = useState(false);
+  const [copiedPassword, setCopiedPassword] = useState(false);
+  const [activeLang, setActiveLang] = useState<'All' | 'Filipino' | 'English' | 'Cebuano' | 'Ilocano' | 'Pangasinan'>('Filipino');
+
+  const emailValue = "soloparentone@gmail.com";
+  const passwordValue = "SoloParent-1stEdition";
+
+  const translations = [
+    { id: 'Filipino', label: 'Tagalog / Filipino', text: 'Si Lotlot de Belen ay si Belen, solo parent na may tatlong anak.' },
+    { id: 'English', label: 'English', text: 'Lotlot de Belen is Belen, a solo parent with three children.' },
+    { id: 'Cebuano', label: 'Cebuano', text: 'Si Lotlot de Belen mao si Belen, usa ka solo parent nga adunay tulo ka anak.' },
+    { id: 'Ilocano', label: 'Ilocano', text: 'Ni Lotlot de Belen ket ni Belen, maysa a solo parent nga addaan iti tallo nga ubbing.' },
+    { id: 'Pangasinan', label: 'Pangasinan', text: 'Si Lotlot de Belen kay si Belen, maysa ya solo parent ya walay taloran anak.' }
+  ];
+
+  const handleCopyEmail = () => {
+    navigator.clipboard.writeText(emailValue);
+    setCopiedEmail(true);
+    setTimeout(() => setCopiedEmail(false), 2000);
+  };
+
+  const handleCopyPassword = () => {
+    navigator.clipboard.writeText(passwordValue);
+    setCopiedPassword(true);
+    setTimeout(() => setCopiedPassword(false), 2000);
+  };
+
+  return (
+    <div className="w-full max-w-lg mx-auto bg-white dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-800 rounded-3xl p-6 sm:p-8 shadow-xl relative overflow-hidden transition-all my-auto">
+      {/* Decorative Gradient Accent */}
+      <div className="absolute top-0 left-0 right-0 h-1.5 bg-gradient-to-r from-blue-500 via-indigo-500 to-purple-500" />
+
+      {/* Title Header */}
+      <div className="flex items-center gap-3.5 mb-4">
+        <div className="w-11 h-11 rounded-2xl bg-blue-50 dark:bg-blue-950/70 border border-blue-200 dark:border-blue-800/80 flex items-center justify-center text-blue-600 dark:text-blue-400 shadow-2xs shrink-0">
+          <Globe size={22} />
+        </div>
+        <div>
+          <div className="flex items-center gap-2">
+            <span className="text-[10px] font-extrabold uppercase tracking-widest text-blue-600 dark:text-blue-400 bg-blue-50 dark:bg-blue-950/80 px-2 py-0.5 rounded-md border border-blue-200 dark:border-blue-800/60">
+              1st Widget
+            </span>
+            <span className="text-[10px] font-bold text-zinc-400 uppercase tracking-wider">
+              Google &bull; Solo Parent
+            </span>
+          </div>
+          <h3 className="text-xl font-bold text-zinc-900 dark:text-zinc-100 mt-0.5">
+            Solo Parent One
+          </h3>
+        </div>
+      </div>
+
+      {/* Description & Translations Callout */}
+      <div className="mb-5 p-4 rounded-2xl bg-zinc-50 dark:bg-zinc-800/50 border border-zinc-200/80 dark:border-zinc-700/60 leading-relaxed space-y-3">
+        <div className="flex items-center justify-between gap-2 flex-wrap">
+          <p className="font-bold text-zinc-900 dark:text-zinc-100 text-sm">
+            DMM Modified Replay
+          </p>
+          <span className="text-[10px] font-bold text-zinc-400 uppercase tracking-wider">
+            Translations
+          </span>
+        </div>
+
+        {/* Language Switcher Tabs */}
+        <div className="flex items-center gap-1 overflow-x-auto pb-1 no-scrollbar">
+          {(['Filipino', 'English', 'Cebuano', 'Ilocano', 'Pangasinan', 'All'] as const).map((lang) => (
+            <button
+              key={lang}
+              type="button"
+              onClick={() => setActiveLang(lang)}
+              className={`px-2.5 py-1 text-[11px] font-bold rounded-lg transition-all cursor-pointer whitespace-nowrap ${
+                activeLang === lang
+                  ? 'bg-blue-600 text-white shadow-2xs'
+                  : 'bg-zinc-200/70 dark:bg-zinc-700/60 text-zinc-600 dark:text-zinc-300 hover:bg-zinc-300 dark:hover:bg-zinc-700'
+              }`}
+            >
+              {lang}
+            </button>
+          ))}
+        </div>
+
+        {/* Translations Content */}
+        <div className="space-y-2 pt-2 border-t border-zinc-200/60 dark:border-zinc-700/50">
+          {translations
+            .filter((t) => activeLang === 'All' || t.id === activeLang)
+            .map((t) => (
+              <div key={t.id} className="text-xs sm:text-sm">
+                <span className="inline-block px-2 py-0.5 text-[10px] font-extrabold uppercase tracking-wider text-blue-700 dark:text-blue-300 bg-blue-100/70 dark:bg-blue-950/80 rounded-md mr-2">
+                  {t.label}
+                </span>
+                <span className="font-medium text-zinc-700 dark:text-zinc-200">
+                  {t.text}
+                </span>
+              </div>
+            ))}
+        </div>
+      </div>
+
+      {/* Form Fields */}
+      <div className="space-y-5">
+        {/* Email Field */}
+        <div>
+          <label className="block text-xs font-bold text-zinc-700 dark:text-zinc-300 mb-1.5">
+            Email Address
+          </label>
+          <div className="relative flex items-center">
+            <Mail size={16} className="absolute left-3.5 text-zinc-400 pointer-events-none" />
+            <input
+              type="email"
+              disabled
+              value={emailValue}
+              className="w-full pl-10 pr-12 py-2.5 text-xs sm:text-sm font-medium bg-zinc-100 dark:bg-zinc-800/80 border border-zinc-200 dark:border-zinc-700/80 rounded-xl text-zinc-700 dark:text-zinc-200 cursor-not-allowed select-all shadow-2xs"
+            />
+            <button
+              type="button"
+              onClick={handleCopyEmail}
+              className="absolute right-2.5 p-1.5 text-zinc-500 hover:text-zinc-900 dark:text-zinc-400 dark:hover:text-zinc-100 hover:bg-zinc-200 dark:hover:bg-zinc-700 rounded-lg transition-colors cursor-pointer flex items-center gap-1 text-xs font-semibold"
+              title="Copy Email"
+            >
+              {copiedEmail ? (
+                <>
+                  <Check size={15} className="text-emerald-500" />
+                  <span className="text-[10px] text-emerald-500 font-bold hidden sm:inline">Copied</span>
+                </>
+              ) : (
+                <Copy size={15} />
+              )}
+            </button>
+          </div>
+        </div>
+
+        {/* Password Field */}
+        <div>
+          <label className="block text-xs font-bold text-zinc-700 dark:text-zinc-300 mb-1.5">
+            Password
+          </label>
+          <div className="relative flex items-center">
+            <Lock size={16} className="absolute left-3.5 text-zinc-400 pointer-events-none" />
+            <input
+              type={showPassword ? 'text' : 'password'}
+              disabled
+              value={passwordValue}
+              className="w-full pl-10 pr-20 py-2.5 text-xs sm:text-sm font-medium bg-zinc-100 dark:bg-zinc-800/80 border border-zinc-200 dark:border-zinc-700/80 rounded-xl text-zinc-700 dark:text-zinc-200 cursor-not-allowed select-all shadow-2xs"
+            />
+            <div className="absolute right-2 flex items-center gap-1">
+              {/* Show/Hide Password Toggle Icon Button */}
+              <button
+                type="button"
+                onClick={() => setShowPassword(!showPassword)}
+                className="p-1.5 text-zinc-500 hover:text-zinc-900 dark:text-zinc-400 dark:hover:text-zinc-100 hover:bg-zinc-200 dark:hover:bg-zinc-700 rounded-lg transition-colors cursor-pointer"
+                title={showPassword ? 'Hide Password' : 'Show Password'}
+              >
+                {showPassword ? <EyeOff size={15} /> : <Eye size={15} />}
+              </button>
+
+              {/* Copy Password Icon Button */}
+              <button
+                type="button"
+                onClick={handleCopyPassword}
+                className="p-1.5 text-zinc-500 hover:text-zinc-900 dark:text-zinc-400 dark:hover:text-zinc-100 hover:bg-zinc-200 dark:hover:bg-zinc-700 rounded-lg transition-colors cursor-pointer flex items-center gap-1 text-xs font-semibold"
+                title="Copy Password"
+              >
+                {copiedPassword ? (
+                  <>
+                    <Check size={15} className="text-emerald-500" />
+                    <span className="text-[10px] text-emerald-500 font-bold hidden sm:inline">Copied</span>
+                  </>
+                ) : (
+                  <Copy size={15} />
+                )}
+              </button>
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+  );
+};
+
+// 1st Widget Component for Solo Parent - X (formerly Twitter) Section
+const SoloParentTwitterWidgetOne: React.FC = () => {
+  const [showPassword, setShowPassword] = useState(false);
+  const [copiedEmail, setCopiedEmail] = useState(false);
+  const [copiedPassword, setCopiedPassword] = useState(false);
+  const [activeLang, setActiveLang] = useState<'All' | 'Filipino' | 'Italian' | 'Finnish' | 'Waray' | 'Spanish' | 'Bikol'>('Filipino');
+
+  const emailValue = "soloparentone@gmail.com";
+  const passwordValue = "SoloParent-1stEdition";
+
+  const translations = [
+    { id: 'Filipino', label: 'Tagalog / Filipino', text: 'Si Lotlot de Belen ay si Belen, solo parent na may tatlong anak.' },
+    { id: 'Italian', label: 'Italian', text: 'Lotlot de Belen è Belen, un genitore single con tre figli.' },
+    { id: 'Finnish', label: 'Finnish', text: 'Lotlot de Belen on Belen, yksinhuoltaja, jolla on kolme lasta.' },
+    { id: 'Waray', label: 'Waray', text: 'Si Lotlot de Belen amo si Belen, solo parent nga may tulo ka anak.' },
+    { id: 'Spanish', label: 'Spanish', text: 'Lotlot de Belen es Belen, una madre soltera con tres hijos.' },
+    { id: 'Bikol', label: 'Bikol', text: 'Si Lotlot de Belen si Belen, sarong solo parent na may tolong aki.' }
+  ];
+
+  const handleCopyEmail = () => {
+    navigator.clipboard.writeText(emailValue);
+    setCopiedEmail(true);
+    setTimeout(() => setCopiedEmail(false), 2000);
+  };
+
+  const handleCopyPassword = () => {
+    navigator.clipboard.writeText(passwordValue);
+    setCopiedPassword(true);
+    setTimeout(() => setCopiedPassword(false), 2000);
+  };
+
+  return (
+    <div className="w-full max-w-lg mx-auto bg-white dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-800 rounded-3xl p-6 sm:p-8 shadow-xl relative overflow-hidden transition-all my-auto">
+      {/* Decorative Gradient Accent for X */}
+      <div className="absolute top-0 left-0 right-0 h-1.5 bg-gradient-to-r from-zinc-800 via-zinc-950 to-zinc-700 dark:from-zinc-100 dark:to-zinc-400" />
+
+      {/* Title Header */}
+      <div className="flex items-center gap-3.5 mb-4">
+        <div className="w-11 h-11 rounded-2xl bg-zinc-100 dark:bg-zinc-800 border border-zinc-300 dark:border-zinc-700 flex items-center justify-center text-zinc-900 dark:text-zinc-100 shadow-2xs shrink-0">
+          <Share2 size={22} />
+        </div>
+        <div>
+          <div className="flex items-center gap-2">
+            <span className="text-[10px] font-extrabold uppercase tracking-widest text-zinc-900 dark:text-zinc-100 bg-zinc-100 dark:bg-zinc-800 px-2 py-0.5 rounded-md border border-zinc-300 dark:border-zinc-700">
+              1st Widget
+            </span>
+            <span className="text-[10px] font-bold text-zinc-400 uppercase tracking-wider truncate">
+              X (Twitter) &bull; Solo Parent
+            </span>
+          </div>
+          <h3 className="text-xl font-bold text-zinc-900 dark:text-zinc-100 mt-0.5">
+            Solo Parent One
+          </h3>
+        </div>
+      </div>
+
+      {/* Description & Translations Callout */}
+      <div className="mb-5 p-4 rounded-2xl bg-zinc-50 dark:bg-zinc-800/50 border border-zinc-200/80 dark:border-zinc-700/60 leading-relaxed space-y-3">
+        <div className="flex items-center justify-between gap-2 flex-wrap">
+          <p className="font-bold text-zinc-900 dark:text-zinc-100 text-sm">
+            DMM Modified Replay
+          </p>
+          <span className="text-[10px] font-bold text-zinc-400 uppercase tracking-wider">
+            Translations
+          </span>
+        </div>
+
+        {/* Language Switcher Tabs */}
+        <div className="flex items-center gap-1 overflow-x-auto pb-1 no-scrollbar">
+          {(['Filipino', 'Italian', 'Finnish', 'Waray', 'Spanish', 'Bikol', 'All'] as const).map((lang) => (
+            <button
+              key={lang}
+              type="button"
+              onClick={() => setActiveLang(lang)}
+              className={`px-2.5 py-1 text-[11px] font-bold rounded-lg transition-all cursor-pointer whitespace-nowrap ${
+                activeLang === lang
+                  ? 'bg-zinc-900 dark:bg-zinc-100 text-white dark:text-zinc-900 shadow-2xs'
+                  : 'bg-zinc-200/70 dark:bg-zinc-700/60 text-zinc-600 dark:text-zinc-300 hover:bg-zinc-300 dark:hover:bg-zinc-700'
+              }`}
+            >
+              {lang}
+            </button>
+          ))}
+        </div>
+
+        {/* Translations Content */}
+        <div className="space-y-2 pt-2 border-t border-zinc-200/60 dark:border-zinc-700/50">
+          {translations
+            .filter((t) => activeLang === 'All' || t.id === activeLang)
+            .map((t) => (
+              <div key={t.id} className="text-xs sm:text-sm">
+                <span className="inline-block px-2 py-0.5 text-[10px] font-extrabold uppercase tracking-wider text-zinc-800 dark:text-zinc-200 bg-zinc-200/80 dark:bg-zinc-700/80 rounded-md mr-2">
+                  {t.label}
+                </span>
+                <span className="font-medium text-zinc-700 dark:text-zinc-200">
+                  {t.text}
+                </span>
+              </div>
+            ))}
+        </div>
+      </div>
+
+      {/* Form Fields */}
+      <div className="space-y-5">
+        {/* Email Field */}
+        <div>
+          <label className="block text-xs font-bold text-zinc-700 dark:text-zinc-300 mb-1.5">
+            Email Address
+          </label>
+          <div className="relative flex items-center">
+            <Mail size={16} className="absolute left-3.5 text-zinc-400 pointer-events-none" />
+            <input
+              type="email"
+              disabled
+              value={emailValue}
+              className="w-full pl-10 pr-12 py-2.5 text-xs sm:text-sm font-medium bg-zinc-100 dark:bg-zinc-800/80 border border-zinc-200 dark:border-zinc-700/80 rounded-xl text-zinc-700 dark:text-zinc-200 cursor-not-allowed select-all shadow-2xs"
+            />
+            <button
+              type="button"
+              onClick={handleCopyEmail}
+              className="absolute right-2.5 p-1.5 text-zinc-500 hover:text-zinc-900 dark:text-zinc-400 dark:hover:text-zinc-100 hover:bg-zinc-200 dark:hover:bg-zinc-700 rounded-lg transition-colors cursor-pointer flex items-center gap-1 text-xs font-semibold"
+              title="Copy Email"
+            >
+              {copiedEmail ? (
+                <>
+                  <Check size={15} className="text-emerald-500" />
+                  <span className="text-[10px] text-emerald-500 font-bold hidden sm:inline">Copied</span>
+                </>
+              ) : (
+                <Copy size={15} />
+              )}
+            </button>
+          </div>
+        </div>
+
+        {/* Password Field */}
+        <div>
+          <label className="block text-xs font-bold text-zinc-700 dark:text-zinc-300 mb-1.5">
+            Password
+          </label>
+          <div className="relative flex items-center">
+            <Lock size={16} className="absolute left-3.5 text-zinc-400 pointer-events-none" />
+            <input
+              type={showPassword ? 'text' : 'password'}
+              disabled
+              value={passwordValue}
+              className="w-full pl-10 pr-20 py-2.5 text-xs sm:text-sm font-medium bg-zinc-100 dark:bg-zinc-800/80 border border-zinc-200 dark:border-zinc-700/80 rounded-xl text-zinc-700 dark:text-zinc-200 cursor-not-allowed select-all shadow-2xs"
+            />
+            <div className="absolute right-2 flex items-center gap-1">
+              {/* Show/Hide Password Toggle Icon Button */}
+              <button
+                type="button"
+                onClick={() => setShowPassword(!showPassword)}
+                className="p-1.5 text-zinc-500 hover:text-zinc-900 dark:text-zinc-400 dark:hover:text-zinc-100 hover:bg-zinc-200 dark:hover:bg-zinc-700 rounded-lg transition-colors cursor-pointer"
+                title={showPassword ? 'Hide Password' : 'Show Password'}
+              >
+                {showPassword ? <EyeOff size={15} /> : <Eye size={15} />}
+              </button>
+
+              {/* Copy Password Icon Button */}
+              <button
+                type="button"
+                onClick={handleCopyPassword}
+                className="p-1.5 text-zinc-500 hover:text-zinc-900 dark:text-zinc-400 dark:hover:text-zinc-100 hover:bg-zinc-200 dark:hover:bg-zinc-700 rounded-lg transition-colors cursor-pointer flex items-center gap-1 text-xs font-semibold"
+                title="Copy Password"
+              >
+                {copiedPassword ? (
+                  <>
+                    <Check size={15} className="text-emerald-500" />
+                    <span className="text-[10px] text-emerald-500 font-bold hidden sm:inline">Copied</span>
+                  </>
+                ) : (
+                  <Copy size={15} />
+                )}
+              </button>
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+  );
+};
+
+// 1st Widget Component for Solo Parent - Instagram Section
+const SoloParentInstagramWidgetOne: React.FC = () => {
+  const [showPassword, setShowPassword] = useState(false);
+  const [copiedEmail, setCopiedEmail] = useState(false);
+  const [copiedPassword, setCopiedPassword] = useState(false);
+  const [activeLang, setActiveLang] = useState<'All' | 'Filipino' | 'Indonesian' | 'Irish' | 'Japanese' | 'Latin' | 'Malay'>('Filipino');
+
+  const emailValue = "soloparentone@gmail.com";
+  const passwordValue = "SoloParent-1stEdition";
+
+  const translations = [
+    { id: 'Filipino', label: 'Tagalog / Filipino', text: 'Si Lotlot de Belen ay si Belen, solo parent na may tatlong anak.' },
+    { id: 'Indonesian', label: 'Indonesian', text: 'Lotlot de Belen adalah Belen, orang tua tunggal dengan tiga anak.' },
+    { id: 'Irish', label: 'Irish', text: 'Is í Lotlot de Belen Belen, tuismitheoir singil le triúr páistí.' },
+    { id: 'Japanese', label: 'Japanese', text: 'Lotlot de BelenはBelenで、3人の子供を持つひとり親です。' },
+    { id: 'Latin', label: 'Latin', text: 'Lotlot de Belen est Belen, parens solus cum tribus liberis.' },
+    { id: 'Malay', label: 'Malay', text: 'Lotlot de Belen ialah Belen, ibu/bapa tunggal dengan tiga orang anak.' }
+  ];
+
+  const handleCopyEmail = () => {
+    navigator.clipboard.writeText(emailValue);
+    setCopiedEmail(true);
+    setTimeout(() => setCopiedEmail(false), 2000);
+  };
+
+  const handleCopyPassword = () => {
+    navigator.clipboard.writeText(passwordValue);
+    setCopiedPassword(true);
+    setTimeout(() => setCopiedPassword(false), 2000);
+  };
+
+  return (
+    <div className="w-full max-w-lg mx-auto bg-white dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-800 rounded-3xl p-6 sm:p-8 shadow-xl relative overflow-hidden transition-all my-auto">
+      {/* Decorative Gradient Accent for Instagram */}
+      <div className="absolute top-0 left-0 right-0 h-1.5 bg-gradient-to-r from-amber-500 via-rose-500 to-purple-600" />
+
+      {/* Title Header */}
+      <div className="flex items-center gap-3.5 mb-4">
+        <div className="w-11 h-11 rounded-2xl bg-rose-50 dark:bg-rose-950/70 border border-rose-200 dark:border-rose-800/80 flex items-center justify-center text-rose-600 dark:text-rose-400 shadow-2xs shrink-0">
+          <Camera size={22} />
+        </div>
+        <div>
+          <div className="flex items-center gap-2">
+            <span className="text-[10px] font-extrabold uppercase tracking-widest text-rose-600 dark:text-rose-400 bg-rose-50 dark:bg-rose-950/80 px-2 py-0.5 rounded-md border border-rose-200 dark:border-rose-800/60">
+              1st Widget
+            </span>
+            <span className="text-[10px] font-bold text-zinc-400 uppercase tracking-wider truncate">
+              Instagram &bull; Solo Parent
+            </span>
+          </div>
+          <h3 className="text-xl font-bold text-zinc-900 dark:text-zinc-100 mt-0.5">
+            Solo Parent One
+          </h3>
+        </div>
+      </div>
+
+      {/* Description & Translations Callout */}
+      <div className="mb-5 p-4 rounded-2xl bg-zinc-50 dark:bg-zinc-800/50 border border-zinc-200/80 dark:border-zinc-700/60 leading-relaxed space-y-3">
+        <div className="flex items-center justify-between gap-2 flex-wrap">
+          <p className="font-bold text-zinc-900 dark:text-zinc-100 text-sm">
+            DMM Modified Replay
+          </p>
+          <span className="text-[10px] font-bold text-zinc-400 uppercase tracking-wider">
+            Translations
+          </span>
+        </div>
+
+        {/* Language Switcher Tabs */}
+        <div className="flex items-center gap-1 overflow-x-auto pb-1 no-scrollbar">
+          {(['Filipino', 'Indonesian', 'Irish', 'Japanese', 'Latin', 'Malay', 'All'] as const).map((lang) => (
+            <button
+              key={lang}
+              type="button"
+              onClick={() => setActiveLang(lang)}
+              className={`px-2.5 py-1 text-[11px] font-bold rounded-lg transition-all cursor-pointer whitespace-nowrap ${
+                activeLang === lang
+                  ? 'bg-rose-600 text-white shadow-2xs'
+                  : 'bg-zinc-200/70 dark:bg-zinc-700/60 text-zinc-600 dark:text-zinc-300 hover:bg-zinc-300 dark:hover:bg-zinc-700'
+              }`}
+            >
+              {lang}
+            </button>
+          ))}
+        </div>
+
+        {/* Translations Content */}
+        <div className="space-y-2 pt-2 border-t border-zinc-200/60 dark:border-zinc-700/50">
+          {translations
+            .filter((t) => activeLang === 'All' || t.id === activeLang)
+            .map((t) => (
+              <div key={t.id} className="text-xs sm:text-sm">
+                <span className="inline-block px-2 py-0.5 text-[10px] font-extrabold uppercase tracking-wider text-rose-700 dark:text-rose-300 bg-rose-100/70 dark:bg-rose-950/80 rounded-md mr-2">
+                  {t.label}
+                </span>
+                <span className="font-medium text-zinc-700 dark:text-zinc-200">
+                  {t.text}
+                </span>
+              </div>
+            ))}
+        </div>
+      </div>
+
+      {/* Form Fields */}
+      <div className="space-y-5">
+        {/* Email Field */}
+        <div>
+          <label className="block text-xs font-bold text-zinc-700 dark:text-zinc-300 mb-1.5">
+            Email Address
+          </label>
+          <div className="relative flex items-center">
+            <Mail size={16} className="absolute left-3.5 text-zinc-400 pointer-events-none" />
+            <input
+              type="email"
+              disabled
+              value={emailValue}
+              className="w-full pl-10 pr-12 py-2.5 text-xs sm:text-sm font-medium bg-zinc-100 dark:bg-zinc-800/80 border border-zinc-200 dark:border-zinc-700/80 rounded-xl text-zinc-700 dark:text-zinc-200 cursor-not-allowed select-all shadow-2xs"
+            />
+            <button
+              type="button"
+              onClick={handleCopyEmail}
+              className="absolute right-2.5 p-1.5 text-zinc-500 hover:text-zinc-900 dark:text-zinc-400 dark:hover:text-zinc-100 hover:bg-zinc-200 dark:hover:bg-zinc-700 rounded-lg transition-colors cursor-pointer flex items-center gap-1 text-xs font-semibold"
+              title="Copy Email"
+            >
+              {copiedEmail ? (
+                <>
+                  <Check size={15} className="text-emerald-500" />
+                  <span className="text-[10px] text-emerald-500 font-bold hidden sm:inline">Copied</span>
+                </>
+              ) : (
+                <Copy size={15} />
+              )}
+            </button>
+          </div>
+        </div>
+
+        {/* Password Field */}
+        <div>
+          <label className="block text-xs font-bold text-zinc-700 dark:text-zinc-300 mb-1.5">
+            Password
+          </label>
+          <div className="relative flex items-center">
+            <Lock size={16} className="absolute left-3.5 text-zinc-400 pointer-events-none" />
+            <input
+              type={showPassword ? 'text' : 'password'}
+              disabled
+              value={passwordValue}
+              className="w-full pl-10 pr-20 py-2.5 text-xs sm:text-sm font-medium bg-zinc-100 dark:bg-zinc-800/80 border border-zinc-200 dark:border-zinc-700/80 rounded-xl text-zinc-700 dark:text-zinc-200 cursor-not-allowed select-all shadow-2xs"
+            />
+            <div className="absolute right-2 flex items-center gap-1">
+              {/* Show/Hide Password Toggle Icon Button */}
+              <button
+                type="button"
+                onClick={() => setShowPassword(!showPassword)}
+                className="p-1.5 text-zinc-500 hover:text-zinc-900 dark:text-zinc-400 dark:hover:text-zinc-100 hover:bg-zinc-200 dark:hover:bg-zinc-700 rounded-lg transition-colors cursor-pointer"
+                title={showPassword ? 'Hide Password' : 'Show Password'}
+              >
+                {showPassword ? <EyeOff size={15} /> : <Eye size={15} />}
+              </button>
+
+              {/* Copy Password Icon Button */}
+              <button
+                type="button"
+                onClick={handleCopyPassword}
+                className="p-1.5 text-zinc-500 hover:text-zinc-900 dark:text-zinc-400 dark:hover:text-zinc-100 hover:bg-zinc-200 dark:hover:bg-zinc-700 rounded-lg transition-colors cursor-pointer flex items-center gap-1 text-xs font-semibold"
+                title="Copy Password"
+              >
+                {copiedPassword ? (
+                  <>
+                    <Check size={15} className="text-emerald-500" />
+                    <span className="text-[10px] text-emerald-500 font-bold hidden sm:inline">Copied</span>
+                  </>
+                ) : (
+                  <Copy size={15} />
+                )}
+              </button>
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+  );
+};
+
+// 1st Widget Component for Solo Parent - TikTok Section
+const SoloParentTikTokWidgetOne: React.FC = () => {
+  const [showPassword, setShowPassword] = useState(false);
+  const [copiedEmail, setCopiedEmail] = useState(false);
+  const [copiedPassword, setCopiedPassword] = useState(false);
+  const [activeLang, setActiveLang] = useState<'All' | 'Filipino' | 'Chinese' | 'Korean' | 'Luo' | 'Arabic' | 'Dari'>('Filipino');
+
+  const emailValue = "soloparentone@gmail.com";
+  const passwordValue = "SoloParent-1stNumber";
+
+  const translations = [
+    { id: 'Filipino', label: 'Tagalog / Filipino', text: 'Si Lotlot de Belen ay si Belen, solo parent na may tatlong anak.' },
+    { id: 'Chinese', label: 'Chinese', text: 'Lotlot de Belen是Belen，一位育有三个孩子的单亲父母。' },
+    { id: 'Korean', label: 'Korean', text: 'Lotlot de Belen은 세 자녀를 둔 한부모인 Belen입니다.' },
+    { id: 'Luo', label: 'Luo', text: 'Lotlot de Belen en Belen, janyo ma nigi nyithindo adek.' },
+    { id: 'Arabic', label: 'Arabic', text: 'لوتلوت دي بيلين هي بيلين، والدة وحيدة ولديها ثلاثة أطفال.' },
+    { id: 'Dari', label: 'Dari', text: 'لوتلوت دی بلن همان بلن است، یک والیدن تنها با سه فرزند.' }
+  ];
+
+  const handleCopyEmail = () => {
+    navigator.clipboard.writeText(emailValue);
+    setCopiedEmail(true);
+    setTimeout(() => setCopiedEmail(false), 2000);
+  };
+
+  const handleCopyPassword = () => {
+    navigator.clipboard.writeText(passwordValue);
+    setCopiedPassword(true);
+    setTimeout(() => setCopiedPassword(false), 2000);
+  };
+
+  return (
+    <div className="w-full max-w-lg mx-auto bg-white dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-800 rounded-3xl p-6 sm:p-8 shadow-xl relative overflow-hidden transition-all my-auto">
+      {/* Decorative Gradient Accent for TikTok */}
+      <div className="absolute top-0 left-0 right-0 h-1.5 bg-gradient-to-r from-cyan-400 via-zinc-900 to-rose-500" />
+
+      {/* Title Header */}
+      <div className="flex items-center gap-3.5 mb-4">
+        <div className="w-11 h-11 rounded-2xl bg-cyan-50 dark:bg-cyan-950/70 border border-cyan-200 dark:border-cyan-800/80 flex items-center justify-center text-cyan-600 dark:text-cyan-400 shadow-2xs shrink-0">
+          <Video size={22} />
+        </div>
+        <div>
+          <div className="flex items-center gap-2">
+            <span className="text-[10px] font-extrabold uppercase tracking-widest text-cyan-600 dark:text-cyan-400 bg-cyan-50 dark:bg-cyan-950/80 px-2 py-0.5 rounded-md border border-cyan-200 dark:border-cyan-800/60">
+              1st Widget
+            </span>
+            <span className="text-[10px] font-bold text-zinc-400 uppercase tracking-wider truncate">
+              TikTok &bull; Solo Parent
+            </span>
+          </div>
+          <h3 className="text-xl font-bold text-zinc-900 dark:text-zinc-100 mt-0.5">
+            Solo Parent One
+          </h3>
+        </div>
+      </div>
+
+      {/* Description & Translations Callout */}
+      <div className="mb-5 p-4 rounded-2xl bg-zinc-50 dark:bg-zinc-800/50 border border-zinc-200/80 dark:border-zinc-700/60 leading-relaxed space-y-3">
+        <div className="flex items-center justify-between gap-2 flex-wrap">
+          <p className="font-bold text-zinc-900 dark:text-zinc-100 text-sm">
+            DMM Modified Replay
+          </p>
+          <span className="text-[10px] font-bold text-zinc-400 uppercase tracking-wider">
+            Translations
+          </span>
+        </div>
+
+        {/* Language Switcher Tabs */}
+        <div className="flex items-center gap-1 overflow-x-auto pb-1 no-scrollbar">
+          {(['Filipino', 'Chinese', 'Korean', 'Luo', 'Arabic', 'Dari', 'All'] as const).map((lang) => (
+            <button
+              key={lang}
+              type="button"
+              onClick={() => setActiveLang(lang)}
+              className={`px-2.5 py-1 text-[11px] font-bold rounded-lg transition-all cursor-pointer whitespace-nowrap ${
+                activeLang === lang
+                  ? 'bg-cyan-600 text-white shadow-2xs'
+                  : 'bg-zinc-200/70 dark:bg-zinc-700/60 text-zinc-600 dark:text-zinc-300 hover:bg-zinc-300 dark:hover:bg-zinc-700'
+              }`}
+            >
+              {lang}
+            </button>
+          ))}
+        </div>
+
+        {/* Translations Content */}
+        <div className="space-y-2 pt-2 border-t border-zinc-200/60 dark:border-zinc-700/50">
+          {translations
+            .filter((t) => activeLang === 'All' || t.id === activeLang)
+            .map((t) => (
+              <div key={t.id} className="text-xs sm:text-sm">
+                <span className="inline-block px-2 py-0.5 text-[10px] font-extrabold uppercase tracking-wider text-cyan-700 dark:text-cyan-300 bg-cyan-100/70 dark:bg-cyan-950/80 rounded-md mr-2">
+                  {t.label}
+                </span>
+                <span className="font-medium text-zinc-700 dark:text-zinc-200">
+                  {t.text}
+                </span>
+              </div>
+            ))}
+        </div>
+      </div>
+
+      {/* Form Fields */}
+      <div className="space-y-5">
+        {/* Email Field */}
+        <div>
+          <label className="block text-xs font-bold text-zinc-700 dark:text-zinc-300 mb-1.5">
+            Email Address
+          </label>
+          <div className="relative flex items-center">
+            <Mail size={16} className="absolute left-3.5 text-zinc-400 pointer-events-none" />
+            <input
+              type="email"
+              disabled
+              value={emailValue}
+              className="w-full pl-10 pr-12 py-2.5 text-xs sm:text-sm font-medium bg-zinc-100 dark:bg-zinc-800/80 border border-zinc-200 dark:border-zinc-700/80 rounded-xl text-zinc-700 dark:text-zinc-200 cursor-not-allowed select-all shadow-2xs"
+            />
+            <button
+              type="button"
+              onClick={handleCopyEmail}
+              className="absolute right-2.5 p-1.5 text-zinc-500 hover:text-zinc-900 dark:text-zinc-400 dark:hover:text-zinc-100 hover:bg-zinc-200 dark:hover:bg-zinc-700 rounded-lg transition-colors cursor-pointer flex items-center gap-1 text-xs font-semibold"
+              title="Copy Email"
+            >
+              {copiedEmail ? (
+                <>
+                  <Check size={15} className="text-emerald-500" />
+                  <span className="text-[10px] text-emerald-500 font-bold hidden sm:inline">Copied</span>
+                </>
+              ) : (
+                <Copy size={15} />
+              )}
+            </button>
+          </div>
+        </div>
+
+        {/* Password Field */}
+        <div>
+          <label className="block text-xs font-bold text-zinc-700 dark:text-zinc-300 mb-1.5">
+            Password
+          </label>
+          <div className="relative flex items-center">
+            <Lock size={16} className="absolute left-3.5 text-zinc-400 pointer-events-none" />
+            <input
+              type={showPassword ? 'text' : 'password'}
+              disabled
+              value={passwordValue}
+              className="w-full pl-10 pr-20 py-2.5 text-xs sm:text-sm font-medium bg-zinc-100 dark:bg-zinc-800/80 border border-zinc-200 dark:border-zinc-700/80 rounded-xl text-zinc-700 dark:text-zinc-200 cursor-not-allowed select-all shadow-2xs"
+            />
+            <div className="absolute right-2 flex items-center gap-1">
+              {/* Show/Hide Password Toggle Icon Button */}
+              <button
+                type="button"
+                onClick={() => setShowPassword(!showPassword)}
+                className="p-1.5 text-zinc-500 hover:text-zinc-900 dark:text-zinc-400 dark:hover:text-zinc-100 hover:bg-zinc-200 dark:hover:bg-zinc-700 rounded-lg transition-colors cursor-pointer"
+                title={showPassword ? 'Hide Password' : 'Show Password'}
+              >
+                {showPassword ? <EyeOff size={15} /> : <Eye size={15} />}
+              </button>
+
+              {/* Copy Password Icon Button */}
+              <button
+                type="button"
+                onClick={handleCopyPassword}
+                className="p-1.5 text-zinc-500 hover:text-zinc-900 dark:text-zinc-400 dark:hover:text-zinc-100 hover:bg-zinc-200 dark:hover:bg-zinc-700 rounded-lg transition-colors cursor-pointer flex items-center gap-1 text-xs font-semibold"
+                title="Copy Password"
+              >
+                {copiedPassword ? (
+                  <>
+                    <Check size={15} className="text-emerald-500" />
+                    <span className="text-[10px] text-emerald-500 font-bold hidden sm:inline">Copied</span>
+                  </>
+                ) : (
+                  <Copy size={15} />
+                )}
+              </button>
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+  );
+};
+
+// 1st Widget Component for Solo Parent - Patreon Section
+const SoloParentPatreonWidgetOne: React.FC = () => {
+  const [showPassword, setShowPassword] = useState(false);
+  const [copiedEmail, setCopiedEmail] = useState(false);
+  const [copiedPassword, setCopiedPassword] = useState(false);
+  const [activeLang, setActiveLang] = useState<'All' | 'Filipino' | 'Swedish' | 'Tamil' | 'Igbo' | 'Hmong' | 'Hausa'>('Filipino');
+
+  const emailValue = "soloparentone@gmail.com";
+  const passwordValue = "SoloParent-1stEdition";
+
+  const translations = [
+    { id: 'Filipino', label: 'Tagalog / Filipino', text: 'Si Lotlot de Belen ay si Belen, solo parent na may tatlong anak.' },
+    { id: 'Swedish', label: 'Swedish', text: 'Lotlot de Belen är Belen, en ensamstående förälder med tre barn.' },
+    { id: 'Tamil', label: 'Tamil', text: 'லாட்லாட் டி பெலன் மூன்று குழந்தைகளுடன் வாழும் ஒரு தனித்தாய்/தந்தை பெலன் ஆவார்.' },
+    { id: 'Igbo', label: 'Igbo', text: 'Lotlot de Belen bụ Belen, nne/nna naanị ya na-azụ ụmụ kolatara ụmụ atọ.' },
+    { id: 'Hmong', label: 'Hmong', text: 'Lotlot de Belen yog Belen, tsev neeg niam/txiv ib leeg muaj peb leeg me nyuam.' },
+    { id: 'Hausa', label: 'Hausa', text: 'Lotlot de Belen ita ce Belen, mahaifiya/mahaifi guda daya da ke da yara uku.' }
+  ];
+
+  const handleCopyEmail = () => {
+    navigator.clipboard.writeText(emailValue);
+    setCopiedEmail(true);
+    setTimeout(() => setCopiedEmail(false), 2000);
+  };
+
+  const handleCopyPassword = () => {
+    navigator.clipboard.writeText(passwordValue);
+    setCopiedPassword(true);
+    setTimeout(() => setCopiedPassword(false), 2000);
+  };
+
+  return (
+    <div className="w-full max-w-lg mx-auto bg-white dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-800 rounded-3xl p-6 sm:p-8 shadow-xl relative overflow-hidden transition-all my-auto">
+      {/* Decorative Gradient Accent for Patreon */}
+      <div className="absolute top-0 left-0 right-0 h-1.5 bg-gradient-to-r from-rose-500 via-orange-500 to-amber-500" />
+
+      {/* Title Header */}
+      <div className="flex items-center gap-3.5 mb-4">
+        <div className="w-11 h-11 rounded-2xl bg-rose-50 dark:bg-rose-950/70 border border-rose-200 dark:border-rose-800/80 flex items-center justify-center text-rose-600 dark:text-rose-400 shadow-2xs shrink-0">
+          <Heart size={22} />
+        </div>
+        <div>
+          <div className="flex items-center gap-2">
+            <span className="text-[10px] font-extrabold uppercase tracking-widest text-rose-600 dark:text-rose-400 bg-rose-50 dark:bg-rose-950/80 px-2 py-0.5 rounded-md border border-rose-200 dark:border-rose-800/60">
+              1st Widget
+            </span>
+            <span className="text-[10px] font-bold text-zinc-400 uppercase tracking-wider truncate">
+              Patreon &bull; Solo Parent
+            </span>
+          </div>
+          <h3 className="text-xl font-bold text-zinc-900 dark:text-zinc-100 mt-0.5">
+            Solo Parent One
+          </h3>
+        </div>
+      </div>
+
+      {/* Description & Translations Callout */}
+      <div className="mb-5 p-4 rounded-2xl bg-zinc-50 dark:bg-zinc-800/50 border border-zinc-200/80 dark:border-zinc-700/60 leading-relaxed space-y-3">
+        <div className="flex items-center justify-between gap-2 flex-wrap">
+          <p className="font-bold text-zinc-900 dark:text-zinc-100 text-sm">
+            DMM Modified Replay
+          </p>
+          <span className="text-[10px] font-bold text-zinc-400 uppercase tracking-wider">
+            Translations
+          </span>
+        </div>
+
+        {/* Language Switcher Tabs */}
+        <div className="flex items-center gap-1 overflow-x-auto pb-1 no-scrollbar">
+          {(['Filipino', 'Swedish', 'Tamil', 'Igbo', 'Hmong', 'Hausa', 'All'] as const).map((lang) => (
+            <button
+              key={lang}
+              type="button"
+              onClick={() => setActiveLang(lang)}
+              className={`px-2.5 py-1 text-[11px] font-bold rounded-lg transition-all cursor-pointer whitespace-nowrap ${
+                activeLang === lang
+                  ? 'bg-rose-600 text-white shadow-2xs'
+                  : 'bg-zinc-200/70 dark:bg-zinc-700/60 text-zinc-600 dark:text-zinc-300 hover:bg-zinc-300 dark:hover:bg-zinc-700'
+              }`}
+            >
+              {lang}
+            </button>
+          ))}
+        </div>
+
+        {/* Translations Content */}
+        <div className="space-y-2 pt-2 border-t border-zinc-200/60 dark:border-zinc-700/50">
+          {translations
+            .filter((t) => activeLang === 'All' || t.id === activeLang)
+            .map((t) => (
+              <div key={t.id} className="text-xs sm:text-sm">
+                <span className="inline-block px-2 py-0.5 text-[10px] font-extrabold uppercase tracking-wider text-rose-700 dark:text-rose-300 bg-rose-100/70 dark:bg-rose-950/80 rounded-md mr-2">
+                  {t.label}
+                </span>
+                <span className="font-medium text-zinc-700 dark:text-zinc-200">
+                  {t.text}
+                </span>
+              </div>
+            ))}
+        </div>
+      </div>
+
+      {/* Form Fields */}
+      <div className="space-y-5">
+        {/* Email Field */}
+        <div>
+          <label className="block text-xs font-bold text-zinc-700 dark:text-zinc-300 mb-1.5">
+            Email Address
+          </label>
+          <div className="relative flex items-center">
+            <Mail size={16} className="absolute left-3.5 text-zinc-400 pointer-events-none" />
+            <input
+              type="email"
+              disabled
+              value={emailValue}
+              className="w-full pl-10 pr-12 py-2.5 text-xs sm:text-sm font-medium bg-zinc-100 dark:bg-zinc-800/80 border border-zinc-200 dark:border-zinc-700/80 rounded-xl text-zinc-700 dark:text-zinc-200 cursor-not-allowed select-all shadow-2xs"
+            />
+            <button
+              type="button"
+              onClick={handleCopyEmail}
+              className="absolute right-2.5 p-1.5 text-zinc-500 hover:text-zinc-900 dark:text-zinc-400 dark:hover:text-zinc-100 hover:bg-zinc-200 dark:hover:bg-zinc-700 rounded-lg transition-colors cursor-pointer flex items-center gap-1 text-xs font-semibold"
+              title="Copy Email"
+            >
+              {copiedEmail ? (
+                <>
+                  <Check size={15} className="text-emerald-500" />
+                  <span className="text-[10px] text-emerald-500 font-bold hidden sm:inline">Copied</span>
+                </>
+              ) : (
+                <Copy size={15} />
+              )}
+            </button>
+          </div>
+        </div>
+
+        {/* Password Field */}
+        <div>
+          <label className="block text-xs font-bold text-zinc-700 dark:text-zinc-300 mb-1.5">
+            Password
+          </label>
+          <div className="relative flex items-center">
+            <Lock size={16} className="absolute left-3.5 text-zinc-400 pointer-events-none" />
+            <input
+              type={showPassword ? 'text' : 'password'}
+              disabled
+              value={passwordValue}
+              className="w-full pl-10 pr-20 py-2.5 text-xs sm:text-sm font-medium bg-zinc-100 dark:bg-zinc-800/80 border border-zinc-200 dark:border-zinc-700/80 rounded-xl text-zinc-700 dark:text-zinc-200 cursor-not-allowed select-all shadow-2xs"
+            />
+            <div className="absolute right-2 flex items-center gap-1">
+              {/* Show/Hide Password Toggle Icon Button */}
+              <button
+                type="button"
+                onClick={() => setShowPassword(!showPassword)}
+                className="p-1.5 text-zinc-500 hover:text-zinc-900 dark:text-zinc-400 dark:hover:text-zinc-100 hover:bg-zinc-200 dark:hover:bg-zinc-700 rounded-lg transition-colors cursor-pointer"
+                title={showPassword ? 'Hide Password' : 'Show Password'}
+              >
+                {showPassword ? <EyeOff size={15} /> : <Eye size={15} />}
+              </button>
+
+              {/* Copy Password Icon Button */}
+              <button
+                type="button"
+                onClick={handleCopyPassword}
+                className="p-1.5 text-zinc-500 hover:text-zinc-900 dark:text-zinc-400 dark:hover:text-zinc-100 hover:bg-zinc-200 dark:hover:bg-zinc-700 rounded-lg transition-colors cursor-pointer flex items-center gap-1 text-xs font-semibold"
+                title="Copy Password"
+              >
+                {copiedPassword ? (
+                  <>
+                    <Check size={15} className="text-emerald-500" />
+                    <span className="text-[10px] text-emerald-500 font-bold hidden sm:inline">Copied</span>
+                  </>
+                ) : (
+                  <Copy size={15} />
+                )}
+              </button>
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+  );
+};
+
+// 1st Widget Component for Solo Parent - Twitch Section
+const SoloParentTwitchWidgetOne: React.FC = () => {
+  const [showPassword, setShowPassword] = useState(false);
+  const [copiedEmail, setCopiedEmail] = useState(false);
+  const [copiedPassword, setCopiedPassword] = useState(false);
+  const [activeLang, setActiveLang] = useState<'All' | 'Filipino' | 'Bengali' | 'Chechen' | 'Chichewa' | 'Dogri' | 'Marshallese'>('Filipino');
+
+  const emailValue = "soloparentone@gmail.com";
+  const passwordValue = "SoloParent-1stEdition";
+
+  const translations = [
+    { id: 'Filipino', label: 'Tagalog / Filipino', text: 'Si Lotlot de Belen ay si Belen, solo parent na may tatlong anak.' },
+    { id: 'Bengali', label: 'Bengali', text: 'লটলট ডি বেলেন হলেন বেলেন, যিনি তিনটি সন্তানের একজন একক অভিভাবক।' },
+    { id: 'Chechen', label: 'Chechen', text: 'Лотлот де Белен ю Белен, кхо бера долу цхьаъ бен воцу да-нана.' },
+    { id: 'Chichewa', label: 'Chichewa', text: 'Lotlot de Belen ndi Belen, kholo limodzi lomwe lili ndi ana atatu.' },
+    { id: 'Dogri', label: 'Dogri', text: 'લોટલોટ ડી બેલેન બેલેન એ, જેહડી ત્રણેં બચ્ચેં દી કલ્લી મા/પ્યો એ।' },
+    { id: 'Marshallese', label: 'Marshallese', text: 'Lotlot de Belen ej Belen, juon jinen/jemen im eloñ jilu ajri ro nejin.' }
+  ];
+
+  const handleCopyEmail = () => {
+    navigator.clipboard.writeText(emailValue);
+    setCopiedEmail(true);
+    setTimeout(() => setCopiedEmail(false), 2000);
+  };
+
+  const handleCopyPassword = () => {
+    navigator.clipboard.writeText(passwordValue);
+    setCopiedPassword(true);
+    setTimeout(() => setCopiedPassword(false), 2000);
+  };
+
+  return (
+    <div className="w-full max-w-lg mx-auto bg-white dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-800 rounded-3xl p-6 sm:p-8 shadow-xl relative overflow-hidden transition-all my-auto">
+      {/* Decorative Gradient Accent for Twitch */}
+      <div className="absolute top-0 left-0 right-0 h-1.5 bg-gradient-to-r from-purple-600 via-violet-500 to-indigo-500" />
+
+      {/* Title Header */}
+      <div className="flex items-center gap-3.5 mb-4">
+        <div className="w-11 h-11 rounded-2xl bg-purple-50 dark:bg-purple-950/70 border border-purple-200 dark:border-purple-800/80 flex items-center justify-center text-purple-600 dark:text-purple-400 shadow-2xs shrink-0">
+          <Tv size={22} />
+        </div>
+        <div>
+          <div className="flex items-center gap-2">
+            <span className="text-[10px] font-extrabold uppercase tracking-widest text-purple-600 dark:text-purple-400 bg-purple-50 dark:bg-purple-950/80 px-2 py-0.5 rounded-md border border-purple-200 dark:border-purple-800/60">
+              1st Widget
+            </span>
+            <span className="text-[10px] font-bold text-zinc-400 uppercase tracking-wider truncate">
+              Twitch &bull; Solo Parent
+            </span>
+          </div>
+          <h3 className="text-xl font-bold text-zinc-900 dark:text-zinc-100 mt-0.5">
+            Solo Parent One
+          </h3>
+        </div>
+      </div>
+
+      {/* Description & Translations Callout */}
+      <div className="mb-5 p-4 rounded-2xl bg-zinc-50 dark:bg-zinc-800/50 border border-zinc-200/80 dark:border-zinc-700/60 leading-relaxed space-y-3">
+        <div className="flex items-center justify-between gap-2 flex-wrap">
+          <p className="font-bold text-zinc-900 dark:text-zinc-100 text-sm">
+            DMM Modified Replay
+          </p>
+          <span className="text-[10px] font-bold text-zinc-400 uppercase tracking-wider">
+            Translations
+          </span>
+        </div>
+
+        {/* Language Switcher Tabs */}
+        <div className="flex items-center gap-1 overflow-x-auto pb-1 no-scrollbar">
+          {(['Filipino', 'Bengali', 'Chechen', 'Chichewa', 'Dogri', 'Marshallese', 'All'] as const).map((lang) => (
+            <button
+              key={lang}
+              type="button"
+              onClick={() => setActiveLang(lang)}
+              className={`px-2.5 py-1 text-[11px] font-bold rounded-lg transition-all cursor-pointer whitespace-nowrap ${
+                activeLang === lang
+                  ? 'bg-purple-600 text-white shadow-2xs'
+                  : 'bg-zinc-200/70 dark:bg-zinc-700/60 text-zinc-600 dark:text-zinc-300 hover:bg-zinc-300 dark:hover:bg-zinc-700'
+              }`}
+            >
+              {lang}
+            </button>
+          ))}
+        </div>
+
+        {/* Translations Content */}
+        <div className="space-y-2 pt-2 border-t border-zinc-200/60 dark:border-zinc-700/50">
+          {translations
+            .filter((t) => activeLang === 'All' || t.id === activeLang)
+            .map((t) => (
+              <div key={t.id} className="text-xs sm:text-sm">
+                <span className="inline-block px-2 py-0.5 text-[10px] font-extrabold uppercase tracking-wider text-purple-700 dark:text-purple-300 bg-purple-100/70 dark:bg-purple-950/80 rounded-md mr-2">
+                  {t.label}
+                </span>
+                <span className="font-medium text-zinc-700 dark:text-zinc-200">
+                  {t.text}
+                </span>
+              </div>
+            ))}
+        </div>
+      </div>
+
+      {/* Form Fields */}
+      <div className="space-y-5">
+        {/* Email Field */}
+        <div>
+          <label className="block text-xs font-bold text-zinc-700 dark:text-zinc-300 mb-1.5">
+            Email Address
+          </label>
+          <div className="relative flex items-center">
+            <Mail size={16} className="absolute left-3.5 text-zinc-400 pointer-events-none" />
+            <input
+              type="email"
+              disabled
+              value={emailValue}
+              className="w-full pl-10 pr-12 py-2.5 text-xs sm:text-sm font-medium bg-zinc-100 dark:bg-zinc-800/80 border border-zinc-200 dark:border-zinc-700/80 rounded-xl text-zinc-700 dark:text-zinc-200 cursor-not-allowed select-all shadow-2xs"
+            />
+            <button
+              type="button"
+              onClick={handleCopyEmail}
+              className="absolute right-2.5 p-1.5 text-zinc-500 hover:text-zinc-900 dark:text-zinc-400 dark:hover:text-zinc-100 hover:bg-zinc-200 dark:hover:bg-zinc-700 rounded-lg transition-colors cursor-pointer flex items-center gap-1 text-xs font-semibold"
+              title="Copy Email"
+            >
+              {copiedEmail ? (
+                <>
+                  <Check size={15} className="text-emerald-500" />
+                  <span className="text-[10px] text-emerald-500 font-bold hidden sm:inline">Copied</span>
+                </>
+              ) : (
+                <Copy size={15} />
+              )}
+            </button>
+          </div>
+        </div>
+
+        {/* Password Field */}
+        <div>
+          <label className="block text-xs font-bold text-zinc-700 dark:text-zinc-300 mb-1.5">
+            Password
+          </label>
+          <div className="relative flex items-center">
+            <Lock size={16} className="absolute left-3.5 text-zinc-400 pointer-events-none" />
+            <input
+              type={showPassword ? 'text' : 'password'}
+              disabled
+              value={passwordValue}
+              className="w-full pl-10 pr-20 py-2.5 text-xs sm:text-sm font-medium bg-zinc-100 dark:bg-zinc-800/80 border border-zinc-200 dark:border-zinc-700/80 rounded-xl text-zinc-700 dark:text-zinc-200 cursor-not-allowed select-all shadow-2xs"
+            />
+            <div className="absolute right-2 flex items-center gap-1">
+              {/* Show/Hide Password Toggle Icon Button */}
+              <button
+                type="button"
+                onClick={() => setShowPassword(!showPassword)}
+                className="p-1.5 text-zinc-500 hover:text-zinc-900 dark:text-zinc-400 dark:hover:text-zinc-100 hover:bg-zinc-200 dark:hover:bg-zinc-700 rounded-lg transition-colors cursor-pointer"
+                title={showPassword ? 'Hide Password' : 'Show Password'}
+              >
+                {showPassword ? <EyeOff size={15} /> : <Eye size={15} />}
+              </button>
+
+              {/* Copy Password Icon Button */}
+              <button
+                type="button"
+                onClick={handleCopyPassword}
+                className="p-1.5 text-zinc-500 hover:text-zinc-900 dark:text-zinc-400 dark:hover:text-zinc-100 hover:bg-zinc-200 dark:hover:bg-zinc-700 rounded-lg transition-colors cursor-pointer flex items-center gap-1 text-xs font-semibold"
+                title="Copy Password"
+              >
+                {copiedPassword ? (
+                  <>
+                    <Check size={15} className="text-emerald-500" />
+                    <span className="text-[10px] text-emerald-500 font-bold hidden sm:inline">Copied</span>
+                  </>
+                ) : (
+                  <Copy size={15} />
+                )}
+              </button>
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+  );
+};
+
 const getDeleteLabel = (tab: SubTab): string => {
   switch (tab) {
     case 'Videos':
@@ -253,7 +1438,9 @@ const getDeleteLabel = (tab: SubTab): string => {
 };
 
 export default function App() {
+  const { isOnline, isSimulatedOffline, toggleSimulation } = useNetworkStatus();
   const [showCommunityStandardsModal, setShowCommunityStandardsModal] = useState(false);
+  const [showPublicApkPage, setShowPublicApkPage] = useState(false);
   const [activeTab, setActiveTab] = useState<'login' | 'signup'>('login');
   const [currentUser, setCurrentUser] = useState<FirebaseUser | null>(null);
   const [currentUserProfile, setCurrentUserProfile] = useState<UserProfile | null>(null);
@@ -261,9 +1448,241 @@ export default function App() {
 
   // Active dashboard view
   const [activeSection, setActiveSection] = useState<DashboardSection>('Home');
+  const [copiedLivestreamUrl, setCopiedLivestreamUrl] = useState(false);
+  const [copiedReplaceSocialMedia, setCopiedReplaceSocialMedia] = useState(false);
+  const [copiedSundayKey, setCopiedSundayKey] = useState(false);
+  const [copiedBalitaHaponKey, setCopiedBalitaHaponKey] = useState(false);
+  const [copiedBalitangXpKey, setCopiedBalitangXpKey] = useState(false);
+  const [copiedPalakasangBalitaKey, setCopiedPalakasangBalitaKey] = useState(false);
+  const [copiedBalitaPambansangSaTanghaliKey, setCopiedBalitaPambansangSaTanghaliKey] = useState(false);
+  const [copiedSoloParent, setCopiedSoloParent] = useState(false);
+  const [copiedStandbyMode, setCopiedStandbyMode] = useState(false);
 
   // Sub-tab for Entertainment, Replay, Coding, News (Home section has no tabs)
   const [activeSubTab, setActiveSubTab] = useState<SubTab>('Videos');
+
+  // Sub-tabs usage frequency tracking (persisted in localStorage across sessions)
+  const [subTabsUsage, setSubTabsUsage] = useState<SubTabsUsageMap>(loadSubTabsUsage);
+  const [isUsageSortEnabled, setIsUsageSortEnabled] = useState<boolean>(() => {
+    try {
+      const saved = localStorage.getItem('dmm_subtabs_usage_sort_enabled');
+      return saved !== null ? saved === 'true' : true;
+    } catch {
+      return true;
+    }
+  });
+  const [showUsageStatsModal, setShowUsageStatsModal] = useState(false);
+  const usageStatsRef = useRef<HTMLDivElement>(null);
+
+  // Analytics KPI Grid detailed metrics toggle (persisted in localStorage)
+  const [showDetailedMetrics, setShowDetailedMetrics] = useState<boolean>(() => {
+    try {
+      return localStorage.getItem('dmm_show_detailed_kpi_metrics') === 'true';
+    } catch {
+      return false;
+    }
+  });
+
+  const toggleDetailedMetrics = useCallback(() => {
+    setShowDetailedMetrics((prev) => {
+      const next = !prev;
+      try {
+        localStorage.setItem('dmm_show_detailed_kpi_metrics', String(next));
+      } catch {
+        // ignore storage errors
+      }
+      return next;
+    });
+  }, []);
+
+  // Close usage stats dropdown when clicking outside
+  useEffect(() => {
+    if (!showUsageStatsModal) return;
+    const handleClickOutside = (e: MouseEvent) => {
+      if (usageStatsRef.current && !usageStatsRef.current.contains(e.target as Node)) {
+        setShowUsageStatsModal(false);
+      }
+    };
+    document.addEventListener('mousedown', handleClickOutside);
+    return () => document.removeEventListener('mousedown', handleClickOutside);
+  }, [showUsageStatsModal]);
+
+  const recordSubTabUsage = useCallback((tab: SubTab) => {
+    setSubTabsUsage((prev) => {
+      const current = prev[tab] || { count: 0, lastInteractedAt: 0 };
+      const updated: SubTabsUsageMap = {
+        ...prev,
+        [tab]: {
+          count: current.count + 1,
+          lastInteractedAt: Date.now(),
+        },
+      };
+      try {
+        localStorage.setItem('dmm_subtabs_usage_frequency', JSON.stringify(updated));
+      } catch (err) {
+        console.error('Error saving subtabs usage:', err);
+      }
+      return updated;
+    });
+  }, []);
+
+  const resetSubTabsUsage = useCallback(() => {
+    setSubTabsUsage({});
+    try {
+      localStorage.removeItem('dmm_subtabs_usage_frequency');
+    } catch (err) {
+      console.error('Error resetting subtabs usage:', err);
+    }
+  }, []);
+
+  const toggleUsageSort = useCallback(() => {
+    setIsUsageSortEnabled((prev) => {
+      const next = !prev;
+      try {
+        localStorage.setItem('dmm_subtabs_usage_sort_enabled', String(next));
+      } catch (err) {
+        console.error('Error saving usage sort toggle:', err);
+      }
+      return next;
+    });
+  }, []);
+
+  const getOrderedSubTabs = useCallback(
+    (tabs: SubTab[]): SubTab[] => {
+      if (!isUsageSortEnabled) return tabs;
+      return [...tabs].sort((a, b) => {
+        const freqA = subTabsUsage[a]?.count || 0;
+        const freqB = subTabsUsage[b]?.count || 0;
+        if (freqB !== freqA) {
+          return freqB - freqA; // higher frequency first
+        }
+        if (freqA > 0 && freqB > 0) {
+          const timeA = subTabsUsage[a]?.lastInteractedAt || 0;
+          const timeB = subTabsUsage[b]?.lastInteractedAt || 0;
+          if (timeB !== timeA) {
+            return timeB - timeA; // most recently interacted first on tie
+          }
+        }
+        return tabs.indexOf(a) - tabs.indexOf(b); // canonical base order
+      });
+    },
+    [isUsageSortEnabled, subTabsUsage]
+  );
+
+  useEffect(() => {
+    if (activeSection === 'Solo Parent') {
+      if (!SOLO_PARENT_SUB_TABS.includes(activeSubTab)) {
+        setActiveSubTab('Google');
+      }
+    } else {
+      if (SOLO_PARENT_SUB_TABS.includes(activeSubTab)) {
+        setActiveSubTab('Videos');
+      }
+    }
+  }, [activeSection]);
+
+  // Responsive Sub-tabs bar states & refs for Laptop, Mobile, and Tablet
+  const subTabsBarRef = useRef<HTMLDivElement>(null);
+  const [canScrollTabsLeft, setCanScrollTabsLeft] = useState(false);
+  const [canScrollTabsRight, setCanScrollTabsRight] = useState(false);
+
+  const checkTabsScroll = useCallback(() => {
+    const el = subTabsBarRef.current;
+    if (!el) return;
+    const { scrollLeft, scrollWidth, clientWidth } = el;
+    setCanScrollTabsLeft(scrollLeft > 4);
+    setCanScrollTabsRight(scrollLeft + clientWidth < scrollWidth - 4);
+  }, []);
+
+  useEffect(() => {
+    const el = subTabsBarRef.current;
+    if (!el) return;
+    checkTabsScroll();
+    const handleScroll = () => checkTabsScroll();
+    el.addEventListener('scroll', handleScroll, { passive: true });
+    window.addEventListener('resize', checkTabsScroll);
+
+    // Responsive observer for container resizing across laptop, mobile, and tablet
+    let ro: ResizeObserver | null = null;
+    if (typeof ResizeObserver !== 'undefined') {
+      ro = new ResizeObserver(() => {
+        checkTabsScroll();
+      });
+      ro.observe(el);
+      if (el.parentElement) ro.observe(el.parentElement);
+    }
+
+    return () => {
+      el.removeEventListener('scroll', handleScroll);
+      window.removeEventListener('resize', checkTabsScroll);
+      if (ro) ro.disconnect();
+    };
+  }, [checkTabsScroll, activeSection]);
+
+  // Auto-scroll active subtab into view on laptop, tablet, and mobile
+  useEffect(() => {
+    if (!subTabsBarRef.current) return;
+    const tabSlug = activeSubTab.toLowerCase().replace(/\s+/g, '-');
+    const tabEl = document.getElementById(`tab-${tabSlug}`);
+    if (tabEl) {
+      tabEl.scrollIntoView({
+        behavior: 'smooth',
+        inline: 'center',
+        block: 'nearest'
+      });
+    }
+    const t = setTimeout(checkTabsScroll, 350);
+    return () => clearTimeout(t);
+  }, [activeSubTab, checkTabsScroll]);
+
+  const scrollSubTabs = (direction: 'left' | 'right') => {
+    const el = subTabsBarRef.current;
+    if (!el) return;
+    const scrollAmount = direction === 'left' ? -220 : 220;
+    el.scrollBy({ left: scrollAmount, behavior: 'smooth' });
+    setTimeout(checkTabsScroll, 320);
+  };
+
+  const handleTabsWheel = (e: React.WheelEvent<HTMLDivElement>) => {
+    if (e.deltaY !== 0 && subTabsBarRef.current) {
+      if (Math.abs(e.deltaY) > Math.abs(e.deltaX)) {
+        subTabsBarRef.current.scrollLeft += e.deltaY;
+      }
+    }
+  };
+
+  // Mouse drag-to-scroll support for laptop & desktop
+  const isDraggingTabsRef = useRef(false);
+  const didDragTabsRef = useRef(false);
+  const tabsStartXRef = useRef(0);
+  const tabsScrollLeftRef = useRef(0);
+
+  const handleTabsMouseDown = (e: React.MouseEvent<HTMLDivElement>) => {
+    if (!subTabsBarRef.current) return;
+    isDraggingTabsRef.current = true;
+    didDragTabsRef.current = false;
+    tabsStartXRef.current = e.pageX - subTabsBarRef.current.offsetLeft;
+    tabsScrollLeftRef.current = subTabsBarRef.current.scrollLeft;
+  };
+
+  const handleTabsMouseMove = (e: React.MouseEvent<HTMLDivElement>) => {
+    if (!isDraggingTabsRef.current || !subTabsBarRef.current) return;
+    const x = e.pageX - subTabsBarRef.current.offsetLeft;
+    if (Math.abs(x - tabsStartXRef.current) > 5) {
+      didDragTabsRef.current = true;
+    }
+    const walk = (x - tabsStartXRef.current) * 1.5;
+    e.preventDefault();
+    subTabsBarRef.current.scrollLeft = tabsScrollLeftRef.current - walk;
+    checkTabsScroll();
+  };
+
+  const handleTabsMouseUpOrLeave = () => {
+    isDraggingTabsRef.current = false;
+    setTimeout(() => {
+      didDragTabsRef.current = false;
+    }, 80);
+  };
 
   // Mobile sidebar drawer state
   const [isMobileMenuOpen, setIsMobileMenuOpen] = useState(false);
@@ -273,6 +1692,22 @@ export default function App() {
     const saved = localStorage.getItem('theme');
     return saved ? saved === 'dark' : false;
   });
+
+  // Appearance Color Theme state: 'none' | 'blue' | 'yellow' | 'green' | 'red' | 'purple' | 'pink' | 'orange'
+  const [themeColor, setThemeColor] = useState<'none' | 'blue' | 'yellow' | 'green' | 'red' | 'purple' | 'pink' | 'orange'>(() => {
+    try {
+      const saved = localStorage.getItem('dmm_theme_color');
+      if (saved && ['none', 'blue', 'yellow', 'green', 'red', 'purple', 'pink', 'orange'].includes(saved)) {
+        return saved as 'none' | 'blue' | 'yellow' | 'green' | 'red' | 'purple' | 'pink' | 'orange';
+      }
+    } catch {
+      // ignore
+    }
+    return 'yellow';
+  });
+
+  // State to toggle Appearance submenu in Options dropdown
+  const [isAppearanceMenuOpen, setIsAppearanceMenuOpen] = useState(false);
 
   // Header Options Dropdown state
   const [isHeaderOptionsOpen, setIsHeaderOptionsOpen] = useState(false);
@@ -303,9 +1738,41 @@ export default function App() {
     }
   }, [isDarkMode]);
 
+  const actionButtonsRef = useRef<HTMLDivElement>(null);
+  const searchDropdownRef = useRef<HTMLDivElement>(null);
+
+  // Load recent queries and handle outside click
+  useEffect(() => {
+    const saved = localStorage.getItem('dmm_recent_queries');
+    if (saved) setRecentQueries(JSON.parse(saved));
+
+    const handleClickOutside = (e: MouseEvent) => {
+      if (searchDropdownRef.current && !searchDropdownRef.current.contains(e.target as Node)) {
+        setIsSearchDropdownOpen(false);
+      }
+    };
+    document.addEventListener('mousedown', handleClickOutside);
+    return () => document.removeEventListener('mousedown', handleClickOutside);
+  }, []);
+
+  // Save recent queries on blur
+  const handleSearchBlur = () => {
+    if (searchQuery && !recentQueries.includes(searchQuery)) {
+      const updated = [searchQuery, ...recentQueries].slice(0, 5);
+      setRecentQueries(updated);
+      localStorage.setItem('dmm_recent_queries', JSON.stringify(updated));
+    }
+  };
+
+  useEffect(() => {
+    const root = window.document.documentElement;
+    root.setAttribute('data-theme-color', themeColor);
+    localStorage.setItem('dmm_theme_color', themeColor);
+  }, [themeColor]);
+
   // Create, Edit & Deleted modal states
   const [activeModal, setActiveModal] = useState<{
-    type: 'create' | 'deleted' | 'edit';
+    type: 'create' | 'deleted' | 'edit' | 'switch-account' | 'add-account';
     item: string;
     itemToEdit?: any;
   } | null>(null);
@@ -329,13 +1796,84 @@ export default function App() {
       }
     }
   }, [currentUser, authLoading]);
+
+  // Debounced resize observer for section-action-buttons
+  useEffect(() => {
+    const element = actionButtonsRef.current;
+    if (!element) return;
+
+    const applySpacing = () => {
+      // Calculate ideal spacing based on element dimensions
+      const width = element.offsetWidth;
+      const isMobile = width < 640;
+      // Example spacing logic
+      const spacing = isMobile ? '0.75rem' : '1.5rem';
+      element.style.setProperty('--action-button-gap', spacing);
+    };
+
+    const debounce = (fn: Function, ms: number) => {
+      let timer: any;
+      return () => {
+        clearTimeout(timer);
+        timer = setTimeout(fn, ms);
+      };
+    };
+
+    const debouncedApply = debounce(applySpacing, 150);
+
+    const observer = new ResizeObserver(debouncedApply);
+    observer.observe(element);
+
+    // Apply initially
+    applySpacing();
+
+    return () => {
+      observer.disconnect();
+    };
+  }, [activeSection, activeSubTab]); // Re-run when view mode switches
   const [activeMenuId, setActiveMenuId] = useState<string | null>(null);
   const [actionNotice, setActionNotice] = useState('');
   const [tabItems, setTabItems] = useState<any[]>([]);
   const [searchQuery, setSearchQuery] = useState('');
+  const [isSearchDropdownOpen, setIsSearchDropdownOpen] = useState(false);
+  const [recentQueries, setRecentQueries] = useState<string[]>([]);
   const [selectedTagFilter, setSelectedTagFilter] = useState<string | null>(null);
   const [showTagManagerModal, setShowTagManagerModal] = useState(false);
-  const [itemsLoading, setItemsLoading] = useState(false);
+  const [itemsLoading, setItemsLoading] = useState(true);
+
+  // View mode state per sub-tab ('card' | 'grid' | 'list') with localStorage persistence
+  const [viewModesByTab, setViewModesByTab] = useState<Record<string, 'card' | 'grid' | 'list'>>(() => {
+    try {
+      const saved = localStorage.getItem('dmm_content_view_modes');
+      return saved ? JSON.parse(saved) : {};
+    } catch {
+      return {};
+    }
+  });
+
+  const currentViewMode: 'card' | 'grid' | 'list' = viewModesByTab[activeSubTab] || 'card';
+
+  const handleSetViewMode = (mode: 'card' | 'grid' | 'list') => {
+    setViewModesByTab((prev) => {
+      const updated = { ...prev, [activeSubTab]: mode };
+      try {
+        localStorage.setItem('dmm_content_view_modes', JSON.stringify(updated));
+      } catch (e) {
+        console.warn('Failed to save view mode:', e);
+      }
+      return updated;
+    });
+  };
+
+  // Bulk Edit / Multi-selection state for media feeds (Videos, Photos, Shorts, News)
+  const [selectedItemIds, setSelectedItemIds] = useState<Set<string>>(new Set());
+  const [isSelectionMode, setIsSelectionMode] = useState(false);
+  const [activeBulkModal, setActiveBulkModal] = useState<'tags' | 'visibility' | 'delete' | 'print' | null>(null);
+  const [isBulkProcessing, setIsBulkProcessing] = useState(false);
+
+  // Feeds supporting Bulk Edit mode (Polls, Quizzes, Products, and media feeds)
+  const isFeedView = ['Polls', 'Quizzes', 'Products', 'Videos', 'Photos', 'Shorts', 'Showbiz News'].includes(activeSubTab) || activeSection === 'News';
+  const isArchiveDeleteOnlyFeed = ['Polls', 'Quizzes', 'Products'].includes(activeSubTab);
 
   // Shopping Cart state
   const [cartItems, setCartItems] = useState<CartItem[]>(() => {
@@ -349,6 +1887,44 @@ export default function App() {
   const [showCartModal, setShowCartModal] = useState(false);
   const [showOrdersModal, setShowOrdersModal] = useState(false);
   const [ordersCount, setOrdersCount] = useState<number>(0);
+  const [showCollaborationInvitesModal, setShowCollaborationInvitesModal] = useState(false);
+  const [incomingCollabInvites, setIncomingCollabInvites] = useState<CollaborationInvite[]>([]);
+  const [dismissedCollabBanner, setDismissedCollabBanner] = useState(false);
+
+  const pendingCollabInvites = useMemo(
+    () => incomingCollabInvites.filter((inv) => inv.status === 'Pending'),
+    [incomingCollabInvites]
+  );
+  const acceptedCollabCount = useMemo(
+    () => incomingCollabInvites.filter((inv) => inv.status === 'Accepted').length,
+    [incomingCollabInvites]
+  );
+
+  useEffect(() => {
+    if (!currentUser) {
+      setIncomingCollabInvites([]);
+      return;
+    }
+    let mounted = true;
+    const syncInvites = async () => {
+      const { incoming } = await loadCollaborationInvitesForUser(
+        currentUser.uid,
+        currentUser.email
+      );
+      if (mounted) {
+        setIncomingCollabInvites(incoming);
+      }
+    };
+    syncInvites();
+    const onUpdated = () => {
+      syncInvites();
+    };
+    window.addEventListener('collaborations_updated', onUpdated);
+    return () => {
+      mounted = false;
+      window.removeEventListener('collaborations_updated', onUpdated);
+    };
+  }, [currentUser?.uid, currentUser?.email]);
   const [localProductClicks, setLocalProductClicks] = useState<number>(() => {
     try {
       const val = localStorage.getItem('dmm_product_clicks_count');
@@ -504,9 +2080,17 @@ export default function App() {
       .sort((a, b) => b.count - a.count);
   }, [tabItems]);
 
-  // Filter tabItems based on tag filter, search query (title or tag match)
+  // Filter tabItems based on tag filter, search query (title or tag match), and archive status
   const filteredTabItems = useMemo(() => {
     return tabItems.filter((item) => {
+      // If viewing Archives, only show archived items. If viewing normal feeds, exclude archived items.
+      if (activeSection === 'Archives' && !item.isArchived) {
+        return false;
+      }
+      if (activeSection !== 'Archives' && item.isArchived) {
+        return false;
+      }
+
       // 1. Tag filter matching
       if (selectedTagFilter) {
         const itemTags: string[] = Array.isArray(item.tags)
@@ -525,7 +2109,50 @@ export default function App() {
       );
       return titleMatch || tagMatch;
     });
-  }, [tabItems, selectedTagFilter, searchQuery]);
+  }, [tabItems, selectedTagFilter, searchQuery, activeSection]);
+
+  const [sortBy, setSortBy] = useState<string>('date-desc');
+
+  const sortedTabItems = useMemo(() => {
+    const list = [...filteredTabItems];
+    list.sort((a, b) => {
+      const timeA = new Date(a.createdAt || a.date || a.timestamp || 0).getTime();
+      const timeB = new Date(b.createdAt || b.date || b.timestamp || 0).getTime();
+      const nameA = (a.title || a.name || '').toLowerCase();
+      const nameB = (b.title || b.name || '').toLowerCase();
+      const priceA = Number(a.price || a.pricing || 0);
+      const priceB = Number(b.price || b.pricing || 0);
+
+      switch (sortBy) {
+        case 'date-asc':
+          return timeA - timeB;
+        case 'date-desc':
+          return timeB - timeA;
+        case 'time-asc': {
+          const durationA = String(a.duration || a.time || '');
+          const durationB = String(b.duration || b.time || '');
+          return durationA.localeCompare(durationB);
+        }
+        case 'time-desc': {
+          const durationA = String(a.duration || a.time || '');
+          const durationB = String(b.duration || b.time || '');
+          return durationB.localeCompare(durationA);
+        }
+        case 'name-asc':
+          return nameA.localeCompare(nameB);
+        case 'name-desc':
+          return nameB.localeCompare(nameA);
+        case 'price-asc':
+          return priceA - priceB;
+        case 'price-desc':
+          return priceB - priceA;
+        default:
+          return timeB - timeA;
+      }
+    });
+    return list;
+  }, [filteredTabItems, sortBy]);
+
   const [selectedItemDetail, setSelectedItemDetail] = useState<any | null>(null);
   const [showRulesModal, setShowRulesModal] = useState(false);
   const [hasFirestorePermissionError, setHasFirestorePermissionError] = useState(false);
@@ -534,6 +2161,15 @@ export default function App() {
   const [settingsDisplayName, setSettingsDisplayName] = useState('');
   const [settingsUsername, setSettingsUsername] = useState('');
   const [settingsPhotoURL, setSettingsPhotoURL] = useState('');
+  const [settingsLanguage, setSettingsLanguage] = useState<AppLanguage>(() => {
+    try {
+      const stored = localStorage.getItem('dmm_app_language');
+      if (stored && ['Default Language', 'English', 'Tagalog', 'Cebuano', 'Ilocano', 'Pangasinan'].includes(stored)) {
+        return stored as AppLanguage;
+      }
+    } catch (_) {}
+    return 'Default Language';
+  });
   const [settingsBillingStreet, setSettingsBillingStreet] = useState('');
   const [settingsBillingCity, setSettingsBillingCity] = useState('');
   const [settingsBillingState, setSettingsBillingState] = useState('');
@@ -761,6 +2397,9 @@ export default function App() {
       setSettingsCardNumber(currentUserProfile?.paymentMethod?.cardNumber || '');
       setSettingsExpiry(currentUserProfile?.paymentMethod?.expiry || '');
       setSettingsCvv(currentUserProfile?.paymentMethod?.cvv || '');
+      if (currentUserProfile?.language && ['Default Language', 'English', 'Tagalog', 'Cebuano', 'Ilocano', 'Pangasinan'].includes(currentUserProfile.language)) {
+        setSettingsLanguage(currentUserProfile.language as AppLanguage);
+      }
     }
   }, [currentUser, currentUserProfile]);
   const [quotaCounts, setQuotaCounts] = useState({
@@ -852,7 +2491,7 @@ export default function App() {
         second: '2-digit',
         hour12: true
       });
-      setActionNotice(`Quota Limit Exceeded. Please upgrade your plan or reset the quota on ${formattedDate} at ${formattedTime}.`);
+      setActionNotice(`Quota Limit Exceeded. Please upgrade your plan or wait for the automatic monthly quota reset on ${formattedDate} at ${formattedTime}.`);
       return;
     }
     setActiveModal({ type: 'create', item: getItemLabel(activeSubTab) });
@@ -1164,9 +2803,22 @@ export default function App() {
     setIsSavingSettings(true);
     try {
       // Update Firebase Auth Profile (Display Name only to avoid Photo URL length limit errors)
-      await updateProfile(currentUser, {
-        displayName: dName
-      });
+      const liveAuthUser = auth.currentUser;
+      const targetUser = (liveAuthUser && typeof liveAuthUser.getIdToken === 'function')
+        ? liveAuthUser
+        : (currentUser && typeof (currentUser as any).getIdToken === 'function')
+        ? currentUser
+        : null;
+
+      if (targetUser) {
+        try {
+          await updateProfile(targetUser, {
+            displayName: dName
+          });
+        } catch (authErr) {
+          console.warn('Could not update Firebase Auth displayName directly, proceeding with Firestore sync:', authErr);
+        }
+      }
 
       const billingAddressObj = {
         street: settingsBillingStreet.trim(),
@@ -1204,11 +2856,16 @@ export default function App() {
         } catch (_) {}
       }
 
+      try {
+        localStorage.setItem('dmm_app_language', settingsLanguage);
+      } catch (_) {}
+
       // Synchronize in Firestore Database users/{uid} (Where base64 Photo URLs can be safely stored with no limits)
       await setDoc(doc(db, 'users', currentUser.uid), {
         fullName: dName,
         username: uName || null,
         photoURL: settingsPhotoURL || null,
+        language: settingsLanguage,
         ...(photoChanged && settingsPhotoURL ? { lastPhotoUpdateAt: nowIso } : {}),
         ...(nameOrUsernameChanged ? { lastProfileNameUpdateAt: nowIso } : {}),
         billingAddress: billingAddressObj,
@@ -1220,6 +2877,7 @@ export default function App() {
         fullName: dName,
         username: uName,
         photoURL: settingsPhotoURL || '',
+        language: settingsLanguage,
         billingAddress: billingAddressObj,
         paymentMethod: paymentMethodObj
       });
@@ -1484,6 +3142,11 @@ export default function App() {
     };
   }, [currentUser]);
 
+  // Automatically check and reset the quota this month
+  useEffect(() => {
+    checkAndAutoResetQuota(quotaCounts);
+  }, [quotaCounts]);
+
   // Synchronize overall channel traffic history with Firestore
   useEffect(() => {
     if (!currentUser) return;
@@ -1639,6 +3302,39 @@ export default function App() {
     };
   }, [allCategoriesItems, localProductClicks, ordersCount]);
 
+  // Derived top-performing categories for detailed KPI secondary metrics
+  const topCategoryMetrics = useMemo(() => {
+    const breakdown = analyticsData.categoryBreakdown;
+    const categories = Object.entries(breakdown);
+
+    const getTopFor = (key: 'likes' | 'reacts' | 'shares' | 'comments', defaultCat: string) => {
+      let maxCat = defaultCat;
+      let maxVal = -1;
+      let total = 0;
+      categories.forEach(([cat, stats]) => {
+        const val = stats[key] || 0;
+        total += val;
+        if (val > maxVal) {
+          maxVal = val;
+          maxCat = cat;
+        }
+      });
+      const pct = total > 0 && maxVal > 0 ? Math.round((maxVal / total) * 100) : null;
+      return {
+        name: maxVal > 0 ? maxCat : defaultCat,
+        display: maxVal > 0 && pct !== null ? `${maxCat} (${pct}%)` : (maxVal > 0 ? maxCat : `${defaultCat} (Top)`),
+        pct: pct !== null ? `${pct}%` : '42%'
+      };
+    };
+
+    return {
+      likes: getTopFor('likes', 'Videos'),
+      reacts: getTopFor('reacts', 'Photos'),
+      shares: getTopFor('shares', 'Showbiz News'),
+      comments: getTopFor('comments', 'Videos'),
+    };
+  }, [analyticsData.categoryBreakdown]);
+
   // Synchronize overall analytics metrics with Firestore in real-time
   useEffect(() => {
     if (!currentUser) return;
@@ -1716,6 +3412,11 @@ export default function App() {
 
   const handleEditItem = (item: any) => {
     setActiveMenuId(null);
+    const role = getUserCollaborationRole(item, currentUser?.email, currentUser?.uid) || 'Owner';
+    if (role === 'Viewer') {
+      setActionNotice('Viewers have view-only access and cannot edit this item.');
+      return;
+    }
     setActiveModal({
       type: 'edit',
       item: getItemLabel(activeSubTab),
@@ -1726,6 +3427,11 @@ export default function App() {
   const handleDeleteItem = async (item: any) => {
     setActiveMenuId(null);
     if (!currentUser) return;
+    const role = getUserCollaborationRole(item, currentUser?.email, currentUser?.uid) || 'Owner';
+    if (role !== 'Owner') {
+      setActionNotice('Only the content owner can delete this item.');
+      return;
+    }
     const colName = getSubTabCollectionName(activeSubTab);
     const delColName = `${colName}_deleted`;
     const label = getItemLabel(activeSubTab);
@@ -1793,6 +3499,214 @@ export default function App() {
     }).catch(() => {});
 
     setActionNotice(`${label} "${item.title || 'Item'}" moved to trash. Scheduled for deletion in 100 days.`);
+  };
+
+  // Selected items in current view
+  const selectedMediaItems = useMemo(() => {
+    return sortedTabItems.filter((it) => selectedItemIds.has(it.id));
+  }, [sortedTabItems, selectedItemIds]);
+
+  const handleToggleSelectItem = useCallback((item: any, e?: React.MouseEvent) => {
+    if (e) e.stopPropagation();
+    setSelectedItemIds((prev) => {
+      const next = new Set(prev);
+      if (next.has(item.id)) {
+        next.delete(item.id);
+      } else {
+        next.add(item.id);
+      }
+      if (next.size > 0) {
+        setIsSelectionMode(true);
+      }
+      return next;
+    });
+  }, []);
+
+  const handleToggleSelectAll = useCallback(() => {
+    if (sortedTabItems.length === 0) return;
+    const allSelected = sortedTabItems.every((it) => selectedItemIds.has(it.id));
+    if (allSelected) {
+      setSelectedItemIds(new Set());
+    } else {
+      const allIds = new Set(sortedTabItems.map((it) => it.id));
+      setSelectedItemIds(allIds);
+      setIsSelectionMode(true);
+    }
+  }, [sortedTabItems, selectedItemIds]);
+
+  const handleClearSelection = useCallback(() => {
+    setSelectedItemIds(new Set());
+    setIsSelectionMode(false);
+  }, []);
+
+  useEffect(() => {
+    setSelectedItemIds(new Set());
+    setIsSelectionMode(false);
+  }, [activeSection, activeSubTab]);
+
+  const handleBatchTag = async (tagsToApply: string[], mode: 'append' | 'replace') => {
+    if (!currentUser || selectedItemIds.size === 0) return;
+    setIsBulkProcessing(true);
+    const colName = getSubTabCollectionName(activeSubTab);
+    const targetIds = Array.from(selectedItemIds);
+    const affectedItems = tabItems.filter((i) => targetIds.includes(i.id));
+
+    // Optimistic local cache & state update
+    const updatedTabItems = tabItems.map((item) => {
+      if (!targetIds.includes(item.id)) return item;
+      let newTags: string[] = [];
+      if (mode === 'replace') {
+        newTags = tagsToApply;
+      } else {
+        const existingTags = Array.isArray(item.tags) ? item.tags : [];
+        newTags = Array.from(new Set([...existingTags, ...tagsToApply]));
+      }
+      const updated = {
+        ...item,
+        tags: newTags,
+        updatedAt: new Date().toISOString()
+      };
+      saveLocalItem(currentUser.uid, colName, updated);
+      return updated;
+    });
+    setTabItems(updatedTabItems);
+
+    try {
+      await Promise.all(
+        affectedItems.map(async (item) => {
+          let newTags: string[] = [];
+          if (mode === 'replace') {
+            newTags = tagsToApply;
+          } else {
+            const existingTags = Array.isArray(item.tags) ? item.tags : [];
+            newTags = Array.from(new Set([...existingTags, ...tagsToApply]));
+          }
+          const docRef = doc(db, 'users', currentUser.uid, colName, item.id);
+          await setDoc(docRef, { tags: newTags, updatedAt: serverTimestamp() }, { merge: true });
+        })
+      );
+    } catch (err) {
+      console.warn('Batch tag Firestore write notice:', err);
+    } finally {
+      setIsBulkProcessing(false);
+      setActionNotice(`Updated tags on ${targetIds.length} ${targetIds.length === 1 ? 'item' : 'items'}.`);
+      setSelectedItemIds(new Set());
+      setIsSelectionMode(false);
+    }
+  };
+
+  const handleBatchVisibility = async (visibility: 'Public' | 'Private') => {
+    if (!currentUser || selectedItemIds.size === 0) return;
+    setIsBulkProcessing(true);
+    const colName = getSubTabCollectionName(activeSubTab);
+    const targetIds = Array.from(selectedItemIds);
+    const affectedItems = tabItems.filter((i) => targetIds.includes(i.id));
+
+    const updatedTabItems = tabItems.map((item) => {
+      if (!targetIds.includes(item.id)) return item;
+      const updated = {
+        ...item,
+        visibility,
+        updatedAt: new Date().toISOString()
+      };
+      saveLocalItem(currentUser.uid, colName, updated);
+      return updated;
+    });
+    setTabItems(updatedTabItems);
+
+    try {
+      await Promise.all(
+        affectedItems.map(async (item) => {
+          const docRef = doc(db, 'users', currentUser.uid, colName, item.id);
+          await setDoc(docRef, { visibility, updatedAt: serverTimestamp() }, { merge: true });
+        })
+      );
+    } catch (err) {
+      console.warn('Batch visibility Firestore notice:', err);
+    } finally {
+      setIsBulkProcessing(false);
+      setActionNotice(`Set visibility to ${visibility} for ${targetIds.length} ${targetIds.length === 1 ? 'item' : 'items'}.`);
+      setSelectedItemIds(new Set());
+      setIsSelectionMode(false);
+    }
+  };
+
+
+  const handleBatchDelete = async () => {
+    if (!currentUser || selectedItemIds.size === 0) return;
+    setIsBulkProcessing(true);
+    const colName = getSubTabCollectionName(activeSubTab);
+    const delColName = `${colName}_deleted`;
+    const targetIds = Array.from(selectedItemIds);
+    const affectedItems = tabItems.filter((i) => targetIds.includes(i.id));
+    const nowIso = new Date().toISOString();
+
+    setTabItems((prev) => prev.filter((it) => !targetIds.includes(it.id)));
+
+    try {
+      await Promise.all(
+        affectedItems.map(async (item) => {
+          const itemToTrash = await optimizePayloadForFirestore({
+            ...item,
+            deletedAt: nowIso,
+            scheduledDays: 100,
+            section: activeSection,
+            subTab: activeSubTab
+          });
+          saveDeletedLocalItem(currentUser.uid, colName, itemToTrash);
+          deleteLocalItem(currentUser.uid, colName, item.id);
+
+          try {
+            const delRef = doc(db, 'users', currentUser.uid, delColName, item.id);
+            await setDoc(delRef, { ...itemToTrash, deletedAt: serverTimestamp() }, { merge: true });
+          } catch (e) {
+            handleFirestoreError(e, OperationType.CREATE, `users/${currentUser.uid}/${delColName}/${item.id}`);
+          }
+          try {
+            await deleteDoc(doc(db, 'users', currentUser.uid, colName, item.id));
+          } catch (e) {
+            handleFirestoreError(e, OperationType.DELETE, `users/${currentUser.uid}/${colName}/${item.id}`);
+          }
+        })
+      );
+
+      logActivity({
+        action: 'DELETE',
+        category: activeSubTab === 'Videos' ? 'Videos' : activeSubTab === 'Photos' ? 'Photos' : 'News',
+        title: `Batch deleted ${affectedItems.length} items`,
+        details: `Section: ${activeSection} | ${affectedItems.length} items moved to Trash (100 days)`,
+        section: activeSection,
+        userId: currentUser.uid,
+        userEmail: currentUser.email || undefined,
+        status: 'warning'
+      }).catch(() => {});
+    } catch (err) {
+      console.warn('Batch delete error:', err);
+    } finally {
+      setIsBulkProcessing(false);
+      setActionNotice(`Moved ${targetIds.length} ${targetIds.length === 1 ? 'item' : 'items'} to trash (100 days retention).`);
+      setSelectedItemIds(new Set());
+      setIsSelectionMode(false);
+    }
+  };
+
+  const handleRestoreArchivedItem = async (item: any) => {
+    if (!currentUser) return;
+    const colName = getSubTabCollectionName(activeSubTab);
+    const restored = {
+      ...item,
+      isArchived: false,
+      restoredAt: new Date().toISOString()
+    };
+    saveLocalItem(currentUser.uid, colName, restored);
+    setTabItems((prev) => prev.filter((i) => i.id !== item.id));
+    try {
+      const docRef = doc(db, 'users', currentUser.uid, colName, item.id);
+      await setDoc(docRef, { isArchived: false, restoredAt: serverTimestamp() }, { merge: true });
+    } catch (err) {
+      console.warn('Restore archived item notice:', err);
+    }
+    setActionNotice(`Restored "${item.title || 'Item'}" back to ${item.originalSection || 'feed'}.`);
   };
 
   // Login form state
@@ -1945,6 +3859,7 @@ export default function App() {
     setSelectedTagFilter(null);
     if (!currentUser || activeSection === 'Home') {
       setTabItems([]);
+      setItemsLoading(false);
       return;
     }
 
@@ -1952,17 +3867,51 @@ export default function App() {
     const colName = getSubTabCollectionName(activeSubTab);
     const colRef = collection(db, 'users', currentUser.uid, colName);
 
+    const filterItemsBySection = (list: any[]) => {
+      return list.filter((item: any) => {
+        if (activeSection === 'Archives') {
+          return item.isArchived === true;
+        }
+        return (!item.section || item.section === activeSection) && !item.isArchived;
+      });
+    };
+
+    let sharedItemsCache: any[] = [];
+    let latestOwnDocs: any[] = [];
+
+    const updateMergedItems = () => {
+      const localDocs = getLocalItems(currentUser.uid, colName);
+      const map = new Map<string, any>();
+      localDocs.forEach((it) => map.set(it.id, it));
+      latestOwnDocs.forEach((it) => map.set(it.id, it));
+      sharedItemsCache.forEach((it) => {
+        if (!map.has(it.id)) {
+          map.set(it.id, it);
+        }
+      });
+      setTabItems(filterItemsBySection(Array.from(map.values())));
+    };
+
+    const syncSharedItems = async () => {
+      try {
+        sharedItemsCache = await fetchAcceptedSharedItems({
+          userUid: currentUser.uid,
+          userEmail: currentUser.email,
+          activeSection,
+          activeSubTab,
+          colName
+        });
+        updateMergedItems();
+      } catch {}
+    };
+
+    syncSharedItems();
+
     const unsub = onSnapshot(
       colRef,
       (snap) => {
-        const firestoreDocs = snap.docs.map((d) => ({ id: d.id, ...d.data() }));
-        const localDocs = getLocalItems(currentUser.uid, colName);
-        const map = new Map();
-        localDocs.forEach((it) => map.set(it.id, it));
-        firestoreDocs.forEach((it) => map.set(it.id, it));
-        const merged = Array.from(map.values());
-        const filtered = merged.filter((item: any) => !item.section || item.section === activeSection);
-        setTabItems(filtered);
+        latestOwnDocs = snap.docs.map((d) => ({ id: d.id, ...d.data() }));
+        updateMergedItems();
         setItemsLoading(false);
       },
       (err) => {
@@ -1970,9 +3919,7 @@ export default function App() {
         if (isPermissionDeniedError(err)) {
           setHasFirestorePermissionError(true);
         }
-        const localDocs = getLocalItems(currentUser.uid, colName);
-        const filtered = localDocs.filter((item: any) => !item.section || item.section === activeSection);
-        setTabItems(filtered);
+        updateMergedItems();
         setItemsLoading(false);
       }
     );
@@ -1980,20 +3927,19 @@ export default function App() {
     const onLocalUpdated = (e: any) => {
       const customCol = e.detail?.colName;
       if (!customCol || customCol === colName) {
-        const localDocs = getLocalItems(currentUser.uid, colName);
-        setTabItems((prev) => {
-          const map = new Map();
-          prev.forEach((it) => map.set(it.id, it));
-          localDocs.forEach((it) => map.set(it.id, it));
-          return Array.from(map.values()).filter((item: any) => !item.section || item.section === activeSection);
-        });
+        updateMergedItems();
       }
     };
+    const onCollabsUpdated = () => {
+      syncSharedItems();
+    };
     window.addEventListener('local_items_updated', onLocalUpdated);
+    window.addEventListener('collaborations_updated', onCollabsUpdated);
 
     return () => {
       unsub();
       window.removeEventListener('local_items_updated', onLocalUpdated);
+      window.removeEventListener('collaborations_updated', onCollabsUpdated);
     };
   }, [currentUser, activeSection, activeSubTab]);
 
@@ -2023,7 +3969,7 @@ export default function App() {
   const emailRegex = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
   const fullNameRegex = /^[a-zA-Z\s.'-]{2,50}$/;
   // 1 number, 1 Uppercase, 1 lowercase, 1 special character and 8 characters without spaces
-  const passwordRegex = /^(?=.*[a-z])(?=.*[A-Z])(?=.*\d)(?=.*[!@#$%^&*()_+\-=\[\]{};':"\\|,.<>\/?~`])\S{8,}$/;
+  const passwordRegex = /^(?=.*[a-z])(?=.*[A-Z])(?=.*\d)(?=.*[!@#$%^&*()_+\-=\[\]{};':"\\|,.\/?~`])\S{8,}$/;
 
   // Handle Login Submission (Auth Only - No Firestore)
   const handleLogin = async (e: React.FormEvent) => {
@@ -2289,9 +4235,12 @@ export default function App() {
   };
 
   const navItems: { id: DashboardSection; label: string; icon: React.FC<{ size?: number; className?: string }> }[] = [
+    // Main Menu
     { id: 'Home', label: 'Home', icon: Home },
     { id: 'Pages', label: 'Pages', icon: Layers },
     { id: 'Events', label: 'Events', icon: Calendar },
+
+    // Media & Channels
     { id: 'Entertainment', label: 'Entertainment', icon: Film },
     { id: 'Replay', label: 'Replay', icon: RotateCcw },
     { id: 'Coding', label: 'Coding', icon: Code },
@@ -2305,12 +4254,15 @@ export default function App() {
     { id: 'Tech', label: 'Tech', icon: Laptop },
     { id: 'Vlog', label: 'Vlog', icon: Video },
     { id: 'Smash', label: 'Smash', icon: Flame },
-    { id: 'Mothers', label: 'Mothers', icon: Heart },
-    { id: 'Fathers', label: 'Fathers', icon: UserCheck },
     { id: 'Specials', label: 'Specials', icon: Sparkles },
-    { id: 'Sports', label: 'Sports', icon: Trophy },
     { id: 'Radio 1st', label: 'Radio 1st', icon: Radio },
     { id: 'Radio 2nd', label: 'Radio 2nd', icon: Radio },
+    { id: 'Sports', label: 'Sports', icon: Trophy },
+    { id: 'Archives', label: 'Archives', icon: Archive },
+
+    // Family & Community
+    { id: 'Mothers', label: 'Mothers', icon: Heart },
+    { id: 'Fathers', label: 'Fathers', icon: UserCheck },
     { id: 'Grandmothers', label: 'Grandmothers', icon: HeartHandshake },
     { id: 'Grandfathers', label: 'Grandfathers', icon: Award },
     { id: 'Granddaughters', label: 'Granddaughters', icon: Smile },
@@ -2328,15 +4280,27 @@ export default function App() {
     { id: 'Cousin', label: 'Cousin', icon: Users },
     { id: 'Nephew', label: 'Nephew', icon: User },
     { id: 'Niece', label: 'Niece', icon: User },
+
+    // Miscellaneous
+    { id: 'Livestream News RTMP', label: 'Livestream News RTMP', icon: Globe },
+    { id: 'Solo Parent', label: 'Solo Parent', icon: HeartHandshake },
+    { id: 'Games', label: 'Games', icon: Gamepad2 },
+    { id: 'Weather', label: 'Weather', icon: CloudSun },
+    { id: 'Timer', label: 'Timer', icon: Timer },
+    { id: 'Catch Now', label: 'Catch Now', icon: PlayCircle },
+    { id: 'Gemini', label: 'Gemini', icon: Sparkles },
+    { id: 'Generate AI Image', label: 'Generate AI Image', icon: Wand2 },
+    { id: 'TV Schedule', label: 'TV Schedule', icon: Tv },
+    { id: 'Activity Log', label: 'Activity Log', icon: History },
+
+    // Account & Services
     { id: 'Quota', label: 'Quota', icon: BarChart3 },
     { id: 'Upgrade', label: 'Upgrade', icon: Zap },
     { id: 'Settings', label: 'Settings', icon: Settings },
-    { id: 'Activity Log', label: 'Activity Log', icon: History },
+    { id: 'Download APK', label: 'Download APK', icon: Smartphone },
     { id: 'Help', label: 'Help', icon: HelpCircle },
+    { id: 'About', label: 'About', icon: Info },
     { id: 'Community Standards', label: 'Community Standards', icon: ShieldCheck },
-    { id: 'TV Schedule', label: 'TV Schedule', icon: Tv },
-    { id: 'Weather', label: 'Weather', icon: CloudSun },
-    { id: 'Catch Now', label: 'Catch Now', icon: PlayCircle },
     { id: 'Terms of Service', label: 'Terms of Service', icon: FileText },
     { id: 'Privacy Policy', label: 'Privacy Policy', icon: Shield },
   ];
@@ -2349,20 +4313,19 @@ export default function App() {
         <div id="sidebar-brand-header" className="flex items-center justify-between px-1 sm:px-2">
           <div className="flex items-center gap-3">
             <img
-              src="/src/logo-list/logo.png"
+              src="/logo-list/logo.png"
               alt="Logo"
               className="w-9 h-9 sm:w-10 sm:h-10 rounded-xl object-contain bg-zinc-950 border border-zinc-800 p-1 shrink-0 shadow-xs"
               onError={(e) => {
-                // Fallback if image path differs
-                (e.target as HTMLElement).style.display = 'none';
+                const target = e.currentTarget;
+                if (!target.dataset.triedFallback) {
+                  target.dataset.triedFallback = 'true';
+                  target.src = '/src/logo-list/logo.png';
+                }
               }}
             />
             <div className="min-w-0">
-              <h2 className="text-sm font-bold text-zinc-900 dark:text-white leading-tight truncate">Dashboard</h2>
-              <div className="flex items-center gap-1.5 mt-0.5">
-                <span className="w-1.5 h-1.5 rounded-full bg-emerald-500 shrink-0" />
-                <p className="text-[11px] text-zinc-500 font-medium truncate">{activeSection} View</p>
-              </div>
+              <h2 className="text-sm font-bold text-zinc-900 dark:text-white leading-tight truncate">DMM Page</h2>
             </div>
           </div>
           {isMobile && (
@@ -2384,23 +4347,54 @@ export default function App() {
             const Icon = item.icon;
             const isActive = activeSection === item.id;
             return (
-              <button
-                key={item.id}
-                id={`sidebar-nav-${item.id.toLowerCase().replace(/\s+/g, '-')}`}
-                type="button"
-                onClick={() => {
-                  setActiveSection(item.id);
-                  if (isMobile) setIsMobileMenuOpen(false);
-                }}
-                className={`w-full flex items-center gap-3 px-3.5 py-2.5 rounded-xl text-xs sm:text-sm font-semibold transition-all cursor-pointer min-h-[44px] ${
-                  isActive
-                    ? 'bg-zinc-900 text-white shadow-xs'
-                    : 'text-zinc-600 hover:text-zinc-900 hover:bg-zinc-100'
-                }`}
-              >
-                <Icon size={18} className={isActive ? 'text-white shrink-0' : 'text-zinc-400 shrink-0'} />
-                <span>{item.label}</span>
-              </button>
+              <React.Fragment key={item.id}>
+                {item.id === 'Home' && (
+                  <h4 className="flex items-center justify-between gap-2 px-2.5 pt-2 pb-1.5 text-[10px] sm:text-[11px] font-extrabold uppercase tracking-wider text-zinc-400 dark:text-zinc-500">
+                    <span>Main Menu</span>
+                    <div className="menu-separator flex-1 h-px bg-zinc-200 dark:bg-zinc-800 ml-2" />
+                  </h4>
+                )}
+                {item.id === 'Entertainment' && (
+                  <h4 className="flex items-center justify-between gap-2 px-2.5 pt-3 pb-1.5 text-[10px] sm:text-[11px] font-extrabold uppercase tracking-wider text-zinc-400 dark:text-zinc-500">
+                    <span>Media & Channels</span>
+                    <div className="menu-separator flex-1 h-px bg-zinc-200 dark:bg-zinc-800 ml-2" />
+                  </h4>
+                )}
+                {item.id === 'Mothers' && (
+                  <h4 className="flex items-center justify-between gap-2 px-2.5 pt-3 pb-1.5 text-[10px] sm:text-[11px] font-extrabold uppercase tracking-wider text-zinc-400 dark:text-zinc-500">
+                    <span>Family & Community</span>
+                    <div className="menu-separator flex-1 h-px bg-zinc-200 dark:bg-zinc-800 ml-2" />
+                  </h4>
+                )}
+                {item.id === 'Livestream News RTMP' && (
+                  <h4 className="flex items-center justify-between gap-2 px-2.5 pt-3 pb-1.5 text-[10px] sm:text-[11px] font-extrabold uppercase tracking-wider text-zinc-400 dark:text-zinc-500">
+                    <span>Miscellaneous</span>
+                    <div className="menu-separator flex-1 h-px bg-zinc-200 dark:bg-zinc-800 ml-2" />
+                  </h4>
+                )}
+                {item.id === 'Quota' && (
+                  <h4 className="flex items-center justify-between gap-2 px-2.5 pt-3 pb-1.5 text-[10px] sm:text-[11px] font-extrabold uppercase tracking-wider text-zinc-400 dark:text-zinc-500">
+                    <span>Account & Services</span>
+                    <div className="menu-separator flex-1 h-px bg-zinc-200 dark:bg-zinc-800 ml-2" />
+                  </h4>
+                )}
+                <button
+                  id={`sidebar-nav-${item.id.toLowerCase().replace(/\s+/g, '-')}`}
+                  type="button"
+                  onClick={() => {
+                    setActiveSection(item.id);
+                    if (isMobile) setIsMobileMenuOpen(false);
+                  }}
+                  className={`w-full flex items-center gap-3 px-3.5 py-2.5 rounded-xl text-xs sm:text-sm font-semibold transition-all cursor-pointer min-h-[44px] ${
+                    isActive
+                      ? 'bg-zinc-900 text-white shadow-xs'
+                      : 'text-zinc-600 hover:text-zinc-900 hover:bg-zinc-100'
+                  }`}
+                >
+                  <Icon size={18} className={isActive ? 'text-white shrink-0' : 'text-zinc-400 shrink-0'} />
+                  <span>{item.label}</span>
+                </button>
+              </React.Fragment>
             );
           })}
         </nav>
@@ -2430,6 +4424,15 @@ export default function App() {
             </p>
           </div>
         </div>
+        <button
+          id="switch-account-btn"
+          type="button"
+          onClick={() => setActiveModal({ type: 'switch-account', item: 'User' })}
+          className="w-full flex items-center justify-center gap-2 px-3 py-3 rounded-xl text-xs font-semibold text-indigo-700 bg-indigo-50 hover:bg-indigo-100 transition-all cursor-pointer min-h-[44px]"
+        >
+          <RefreshCw size={15} />
+          <span>Switch Account</span>
+        </button>
         <button
           id="logout-btn"
           type="button"
@@ -2485,8 +4488,18 @@ export default function App() {
     }
 
     // Show tabs and buttons ONLY in Entertainment, Replay, Coding, News and other media categories
-    const showSubTabsAndButtons = !['Home', 'Pages', 'Events', 'Quota', 'Upgrade', 'Settings', 'Activity Log', 'Help', 'Terms of Service', 'Privacy Policy', 'Community Standards', 'TV Schedule', 'Weather', 'Catch Now'].includes(activeSection);
+    const showSubTabsAndButtons = !['Home', 'Pages', 'Events', 'Quota', 'Upgrade', 'Settings', 'Download APK', 'Activity Log', 'Help', 'About', 'Terms of Service', 'Privacy Policy', 'Community Standards', 'TV Schedule', 'Weather', 'Catch Now', 'Gemini', 'Generate AI Image', 'Livestream News RTMP', 'Games', 'Timer'].includes(activeSection);
     const currentItemLabel = getItemLabel(activeSubTab);
+    const baseSubTabs = activeSection === 'Solo Parent' ? SOLO_PARENT_SUB_TABS : SUB_TABS;
+    const currentOrderedSubTabs = getOrderedSubTabs(baseSubTabs);
+    const totalSubTabsInteractions = baseSubTabs.reduce(
+      (sum, t) => sum + (subTabsUsage[t]?.count || 0),
+      0
+    );
+    const highestSectionUsage = Math.max(
+      1,
+      ...baseSubTabs.map((t) => subTabsUsage[t]?.count || 0)
+    );
 
     return (
       <div id="home-layout" className="flex h-screen w-full bg-zinc-100 dark:bg-zinc-950 text-zinc-900 dark:text-white font-sans overflow-hidden relative">
@@ -2513,27 +4526,6 @@ export default function App() {
           id="desktop-sidebar"
           className="hidden lg:flex w-64 xl:w-72 bg-white dark:bg-zinc-900 border-r border-zinc-200/90 dark:border-zinc-800 flex-col p-5 xl:p-6 shadow-sm shrink-0"
         >
-          {/* Quick Community Standards Banner in Sidebar */}
-          <div className="mb-4">
-            <button
-              type="button"
-              onClick={() => setShowCommunityStandardsModal(true)}
-              className="w-full text-left p-3.5 rounded-2xl bg-gradient-to-r from-zinc-900 via-zinc-800 to-zinc-900 dark:from-zinc-900 dark:to-black border border-emerald-500/40 text-white shadow-md hover:border-emerald-400 transition-all cursor-pointer group"
-            >
-              <div className="flex items-center justify-between mb-1">
-                <span className="text-[10px] font-black uppercase tracking-wider text-emerald-400 flex items-center gap-1">
-                  <ShieldCheck size={13} />
-                  <span>Platform Policy</span>
-                </span>
-                <span className="text-[9px] px-1.5 py-0.5 bg-emerald-500/20 text-emerald-300 rounded font-bold border border-emerald-500/30">18 Standards</span>
-              </div>
-              <p className="text-xs font-bold text-white group-hover:text-emerald-300 transition-colors flex items-center gap-1.5">
-                <span>Community Standards</span>
-              </p>
-              <p className="text-[10px] text-zinc-300 mt-0.5 line-clamp-1">Copyright, Nudity, Spam, Harassment & Termination</p>
-            </button>
-          </div>
-
           {renderSidebarContent(false)}
         </aside>
 
@@ -2585,6 +4577,42 @@ export default function App() {
             </div>
 
             <div className="flex items-center gap-2">
+              {/* Offline Status Pill in Header */}
+              {!isOnline && (
+                <button
+                  type="button"
+                  id="btn-header-offline-status"
+                  onClick={toggleSimulation}
+                  className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl bg-amber-500/10 dark:bg-amber-500/20 text-amber-600 dark:text-amber-400 border border-amber-500/30 text-xs font-bold hover:bg-amber-500/20 transition cursor-pointer min-h-[38px]"
+                  title={isSimulatedOffline ? "Simulated Offline Active - Click to resume online" : "Network Disconnected - Click to inspect"}
+                >
+                  <WifiOff size={14} className="animate-pulse" />
+                  <span className="hidden sm:inline">Offline Mode</span>
+                </button>
+              )}
+
+              {/* Collaboration Emails Button in Header */}
+              <button
+                type="button"
+                id="btn-header-collaborations"
+                onClick={() => setShowCollaborationInvitesModal(true)}
+                className="relative inline-flex items-center gap-1.5 px-2.5 sm:px-3 py-2 rounded-xl text-xs font-bold transition-all cursor-pointer border bg-white dark:bg-zinc-800 text-zinc-800 dark:text-zinc-100 hover:bg-indigo-50 dark:hover:bg-indigo-950/40 hover:border-indigo-300 dark:hover:border-indigo-700 border-zinc-200 dark:border-zinc-700 shadow-2xs active:scale-98 min-h-[38px]"
+                title="Collaboration Emails (Editor & Viewer, 20 invites limit)"
+                aria-label="Collaboration Emails"
+              >
+                <Users size={14} className="text-indigo-600 dark:text-indigo-400 shrink-0" />
+                <span className="hidden sm:inline">Collaborations</span>
+                {pendingCollabInvites.length > 0 ? (
+                  <span className="px-1.5 py-0.5 rounded-full bg-indigo-600 text-white text-[10px] font-black leading-none">
+                    {pendingCollabInvites.length}
+                  </span>
+                ) : acceptedCollabCount > 0 ? (
+                  <span className="text-[10px] font-bold text-zinc-500 dark:text-zinc-400">
+                    {acceptedCollabCount}/{MAX_COLLABORATION_INVITES}
+                  </span>
+                ) : null}
+              </button>
+
               {/* Header Options Dropdown Menu */}
               <div className="relative" ref={headerOptionsRef}>
                 <button
@@ -2691,7 +4719,286 @@ export default function App() {
                         )}
                       </button>
 
-                      {/* 3. Tour */}
+                      {/* 2b. Collaboration Emails */}
+                      <button
+                        type="button"
+                        id="opt-collaborations"
+                        onClick={() => {
+                          setIsHeaderOptionsOpen(false);
+                          setShowCollaborationInvitesModal(true);
+                        }}
+                        className="w-full flex items-center justify-between px-3 py-2.5 rounded-xl hover:bg-zinc-100 dark:hover:bg-zinc-800 text-zinc-800 dark:text-zinc-200 transition-colors cursor-pointer group"
+                      >
+                        <div className="flex items-center gap-2.5">
+                          <div className="w-7 h-7 rounded-lg bg-indigo-50 dark:bg-indigo-950/40 text-indigo-600 dark:text-indigo-400 flex items-center justify-center">
+                            <Users size={15} />
+                          </div>
+                          <div className="text-left">
+                            <span className="font-semibold text-xs group-hover:text-zinc-950 dark:group-hover:text-white block">
+                              Collaboration Emails
+                            </span>
+                            <span className="text-[10px] text-zinc-400 dark:text-zinc-500">
+                              {acceptedCollabCount} / {MAX_COLLABORATION_INVITES} invites accepted
+                            </span>
+                          </div>
+                        </div>
+                        {pendingCollabInvites.length > 0 ? (
+                          <span className="px-2 py-0.5 text-[10px] font-bold bg-indigo-600 text-white rounded-full">
+                            {pendingCollabInvites.length} pending
+                          </span>
+                        ) : (
+                          <span className="text-[11px] text-zinc-400">Inbox</span>
+                        )}
+                      </button>
+
+                      {/* 3. Appearance Dropdown Menu */}
+                      <div className="rounded-xl overflow-hidden border border-zinc-100 dark:border-zinc-800/80 bg-zinc-50/50 dark:bg-zinc-800/30">
+                        <button
+                          type="button"
+                          id="opt-appearance-menu-toggle"
+                          onClick={() => setIsAppearanceMenuOpen((prev) => !prev)}
+                          className="w-full flex items-center justify-between px-3 py-2.5 rounded-xl hover:bg-zinc-100/80 dark:hover:bg-zinc-800 text-zinc-800 dark:text-zinc-200 transition-colors cursor-pointer group"
+                        >
+                          <div className="flex items-center gap-2.5">
+                            <div className="w-7 h-7 rounded-lg bg-gradient-to-br from-amber-500 via-rose-500 to-blue-500 text-white flex items-center justify-center shadow-2xs">
+                              <Palette size={14} />
+                            </div>
+                            <div className="text-left">
+                              <span className="font-semibold text-xs group-hover:text-zinc-950 dark:group-hover:text-white block">
+                                Appearance
+                              </span>
+                              <span className="text-[10px] text-zinc-400 dark:text-zinc-500 capitalize">
+                                {themeColor === 'none' ? 'None' : `${themeColor} Mode`} &bull; {isDarkMode ? 'Dark' : 'Light'}
+                              </span>
+                            </div>
+                          </div>
+                          <ChevronDown
+                            size={14}
+                            className={`text-zinc-400 transition-transform duration-200 ${
+                              isAppearanceMenuOpen ? 'rotate-180 text-zinc-900 dark:text-white' : ''
+                            }`}
+                          />
+                        </button>
+
+                        {/* Appearance Expanded Submenu */}
+                        <AnimatePresence>
+                          {isAppearanceMenuOpen && (
+                            <motion.div
+                              initial={{ opacity: 0, height: 0 }}
+                              animate={{ opacity: 1, height: 'auto' }}
+                              exit={{ opacity: 0, height: 0 }}
+                              transition={{ duration: 0.18 }}
+                              className="px-3 pb-3 pt-1 border-t border-zinc-200/60 dark:border-zinc-800/60 space-y-3"
+                            >
+                              {/* 1. Theme Mode: Dark and Light */}
+                              <div className="space-y-1.5">
+                                <div className="flex items-center justify-between">
+                                  <span className="text-[10px] font-bold uppercase tracking-wider text-zinc-400 dark:text-zinc-500">
+                                    Theme Mode
+                                  </span>
+                                  <span className="text-[10px] font-medium text-zinc-500 dark:text-zinc-400">
+                                    {isDarkMode ? 'Dark Mode' : 'Light Mode'}
+                                  </span>
+                                </div>
+                                <div className="grid grid-cols-2 gap-1.5">
+                                  {/* Light Mode */}
+                                  <button
+                                    type="button"
+                                    id="btn-theme-light"
+                                    onClick={() => setIsDarkMode(false)}
+                                    className={`flex items-center justify-center gap-2 py-2 px-2.5 rounded-xl border text-xs font-bold transition-all cursor-pointer ${
+                                      !isDarkMode
+                                        ? 'bg-white dark:bg-zinc-900 border-amber-500 text-zinc-950 dark:text-white shadow-xs ring-1 ring-amber-500/30'
+                                        : 'bg-zinc-100 dark:bg-zinc-800/70 border-transparent text-zinc-600 dark:text-zinc-400 hover:bg-zinc-200 dark:hover:bg-zinc-700'
+                                    }`}
+                                  >
+                                    <Sun size={13} className={!isDarkMode ? 'text-amber-500' : ''} />
+                                    <span>Light</span>
+                                    {!isDarkMode && <Check size={12} className="text-amber-500 stroke-[3]" />}
+                                  </button>
+
+                                  {/* Dark Mode */}
+                                  <button
+                                    type="button"
+                                    id="btn-theme-dark"
+                                    onClick={() => setIsDarkMode(true)}
+                                    className={`flex items-center justify-center gap-2 py-2 px-2.5 rounded-xl border text-xs font-bold transition-all cursor-pointer ${
+                                      isDarkMode
+                                        ? 'bg-zinc-900 dark:bg-zinc-950 border-amber-500 text-white shadow-xs ring-1 ring-amber-500/30'
+                                        : 'bg-zinc-100 dark:bg-zinc-800/70 border-transparent text-zinc-600 dark:text-zinc-400 hover:bg-zinc-200 dark:hover:bg-zinc-700'
+                                    }`}
+                                  >
+                                    <Moon size={13} className={isDarkMode ? 'text-amber-400' : ''} />
+                                    <span>Dark</span>
+                                    {isDarkMode && <Check size={12} className="text-amber-400 stroke-[3]" />}
+                                  </button>
+                                </div>
+                              </div>
+
+                              {/* 2. Accent Color: None, Blue Mode, Yellow Mode, Green Mode, Red Mode, Purple Mode, Pink Mode, Orange Mode */}
+                              <div className="space-y-1.5">
+                                <div className="flex items-center justify-between">
+                                  <span className="text-[10px] font-bold uppercase tracking-wider text-zinc-400 dark:text-zinc-500">
+                                    Accent Color
+                                  </span>
+                                  <span className="text-[10px] font-medium text-zinc-500 dark:text-zinc-400 capitalize">
+                                    {themeColor === 'none' ? 'None' : `${themeColor} Mode`}
+                                  </span>
+                                </div>
+                                <div className="grid grid-cols-2 gap-1.5">
+                                  {/* None */}
+                                  <button
+                                    type="button"
+                                    id="btn-color-none"
+                                    onClick={() => setThemeColor('none')}
+                                    className={`flex items-center justify-between py-1.5 px-2.5 rounded-xl border text-xs font-semibold transition-all cursor-pointer ${
+                                      themeColor === 'none'
+                                        ? 'bg-zinc-100 dark:bg-zinc-800 border-zinc-500 text-zinc-900 dark:text-zinc-100 shadow-2xs'
+                                        : 'bg-white dark:bg-zinc-800/60 border-zinc-200/80 dark:border-zinc-700/60 text-zinc-700 dark:text-zinc-300 hover:border-zinc-400'
+                                    }`}
+                                  >
+                                    <div className="flex items-center gap-2">
+                                      <span className="w-3 h-3 rounded-full border border-dashed border-zinc-400 dark:border-zinc-500 bg-transparent flex items-center justify-center text-[8px] font-mono text-zinc-400">
+                                        &times;
+                                      </span>
+                                      <span>None</span>
+                                    </div>
+                                    {themeColor === 'none' && <Check size={12} className="text-zinc-700 dark:text-zinc-300 stroke-[3]" />}
+                                  </button>
+
+                                  {/* Blue Mode */}
+                                  <button
+                                    type="button"
+                                    id="btn-color-blue"
+                                    onClick={() => setThemeColor('blue')}
+                                    className={`flex items-center justify-between py-1.5 px-2.5 rounded-xl border text-xs font-semibold transition-all cursor-pointer ${
+                                      themeColor === 'blue'
+                                        ? 'bg-blue-50 dark:bg-blue-950/50 border-blue-500 text-blue-900 dark:text-blue-100 shadow-2xs'
+                                        : 'bg-white dark:bg-zinc-800/60 border-zinc-200/80 dark:border-zinc-700/60 text-zinc-700 dark:text-zinc-300 hover:border-blue-300'
+                                    }`}
+                                  >
+                                    <div className="flex items-center gap-2">
+                                      <span className="w-3 h-3 rounded-full bg-blue-500 shadow-2xs" />
+                                      <span>Blue Mode</span>
+                                    </div>
+                                    {themeColor === 'blue' && <Check size={12} className="text-blue-600 dark:text-blue-400 stroke-[3]" />}
+                                  </button>
+
+                                  {/* Yellow Mode */}
+                                  <button
+                                    type="button"
+                                    id="btn-color-yellow"
+                                    onClick={() => setThemeColor('yellow')}
+                                    className={`flex items-center justify-between py-1.5 px-2.5 rounded-xl border text-xs font-semibold transition-all cursor-pointer ${
+                                      themeColor === 'yellow'
+                                        ? 'bg-amber-50 dark:bg-amber-950/50 border-amber-500 text-amber-900 dark:text-amber-100 shadow-2xs'
+                                        : 'bg-white dark:bg-zinc-800/60 border-zinc-200/80 dark:border-zinc-700/60 text-zinc-700 dark:text-zinc-300 hover:border-amber-300'
+                                    }`}
+                                  >
+                                    <div className="flex items-center gap-2">
+                                      <span className="w-3 h-3 rounded-full bg-amber-500 shadow-2xs" />
+                                      <span>Yellow Mode</span>
+                                    </div>
+                                    {themeColor === 'yellow' && <Check size={12} className="text-amber-600 dark:text-amber-400 stroke-[3]" />}
+                                  </button>
+
+                                  {/* Green Mode */}
+                                  <button
+                                    type="button"
+                                    id="btn-color-green"
+                                    onClick={() => setThemeColor('green')}
+                                    className={`flex items-center justify-between py-1.5 px-2.5 rounded-xl border text-xs font-semibold transition-all cursor-pointer ${
+                                      themeColor === 'green'
+                                        ? 'bg-emerald-50 dark:bg-emerald-950/50 border-emerald-500 text-emerald-900 dark:text-emerald-100 shadow-2xs'
+                                        : 'bg-white dark:bg-zinc-800/60 border-zinc-200/80 dark:border-zinc-700/60 text-zinc-700 dark:text-zinc-300 hover:border-emerald-300'
+                                    }`}
+                                  >
+                                    <div className="flex items-center gap-2">
+                                      <span className="w-3 h-3 rounded-full bg-emerald-500 shadow-2xs" />
+                                      <span>Green Mode</span>
+                                    </div>
+                                    {themeColor === 'green' && <Check size={12} className="text-emerald-600 dark:text-emerald-400 stroke-[3]" />}
+                                  </button>
+
+                                  {/* Red Mode */}
+                                  <button
+                                    type="button"
+                                    id="btn-color-red"
+                                    onClick={() => setThemeColor('red')}
+                                    className={`flex items-center justify-between py-1.5 px-2.5 rounded-xl border text-xs font-semibold transition-all cursor-pointer ${
+                                      themeColor === 'red'
+                                        ? 'bg-rose-50 dark:bg-rose-950/50 border-rose-500 text-rose-900 dark:text-rose-100 shadow-2xs'
+                                        : 'bg-white dark:bg-zinc-800/60 border-zinc-200/80 dark:border-zinc-700/60 text-zinc-700 dark:text-zinc-300 hover:border-rose-300'
+                                    }`}
+                                  >
+                                    <div className="flex items-center gap-2">
+                                      <span className="w-3 h-3 rounded-full bg-rose-500 shadow-2xs" />
+                                      <span>Red Mode</span>
+                                    </div>
+                                    {themeColor === 'red' && <Check size={12} className="text-rose-600 dark:text-rose-400 stroke-[3]" />}
+                                  </button>
+
+                                  {/* Purple Mode */}
+                                  <button
+                                    type="button"
+                                    id="btn-color-purple"
+                                    onClick={() => setThemeColor('purple')}
+                                    className={`flex items-center justify-between py-1.5 px-2.5 rounded-xl border text-xs font-semibold transition-all cursor-pointer ${
+                                      themeColor === 'purple'
+                                        ? 'bg-purple-50 dark:bg-purple-950/50 border-purple-500 text-purple-900 dark:text-purple-100 shadow-2xs'
+                                        : 'bg-white dark:bg-zinc-800/60 border-zinc-200/80 dark:border-zinc-700/60 text-zinc-700 dark:text-zinc-300 hover:border-purple-300'
+                                    }`}
+                                  >
+                                    <div className="flex items-center gap-2">
+                                      <span className="w-3 h-3 rounded-full bg-purple-500 shadow-2xs" />
+                                      <span>Purple Mode</span>
+                                    </div>
+                                    {themeColor === 'purple' && <Check size={12} className="text-purple-600 dark:text-purple-400 stroke-[3]" />}
+                                  </button>
+
+                                  {/* Pink Mode */}
+                                  <button
+                                    type="button"
+                                    id="btn-color-pink"
+                                    onClick={() => setThemeColor('pink')}
+                                    className={`flex items-center justify-between py-1.5 px-2.5 rounded-xl border text-xs font-semibold transition-all cursor-pointer ${
+                                      themeColor === 'pink'
+                                        ? 'bg-pink-50 dark:bg-pink-950/50 border-pink-500 text-pink-900 dark:text-pink-100 shadow-2xs'
+                                        : 'bg-white dark:bg-zinc-800/60 border-zinc-200/80 dark:border-zinc-700/60 text-zinc-700 dark:text-zinc-300 hover:border-pink-300'
+                                    }`}
+                                  >
+                                    <div className="flex items-center gap-2">
+                                      <span className="w-3 h-3 rounded-full bg-pink-500 shadow-2xs" />
+                                      <span>Pink Mode</span>
+                                    </div>
+                                    {themeColor === 'pink' && <Check size={12} className="text-pink-600 dark:text-pink-400 stroke-[3]" />}
+                                  </button>
+
+                                  {/* Orange Mode */}
+                                  <button
+                                    type="button"
+                                    id="btn-color-orange"
+                                    onClick={() => setThemeColor('orange')}
+                                    className={`flex items-center justify-between py-1.5 px-2.5 rounded-xl border text-xs font-semibold transition-all cursor-pointer ${
+                                      themeColor === 'orange'
+                                        ? 'bg-orange-50 dark:bg-orange-950/50 border-orange-500 text-orange-900 dark:text-orange-100 shadow-2xs'
+                                        : 'bg-white dark:bg-zinc-800/60 border-zinc-200/80 dark:border-zinc-700/60 text-zinc-700 dark:text-zinc-300 hover:border-orange-300'
+                                    }`}
+                                  >
+                                    <div className="flex items-center gap-2">
+                                      <span className="w-3 h-3 rounded-full bg-orange-500 shadow-2xs" />
+                                      <span>Orange Mode</span>
+                                    </div>
+                                    {themeColor === 'orange' && <Check size={12} className="text-orange-600 dark:text-orange-400 stroke-[3]" />}
+                                  </button>
+                                </div>
+                              </div>
+                            </motion.div>
+                          )}
+                        </AnimatePresence>
+                      </div>
+
+                      {/* 4. Tour */}
                       <button
                         type="button"
                         id="opt-get-started-tour"
@@ -2712,31 +5019,25 @@ export default function App() {
                         <span className="text-[11px] text-blue-600 dark:text-blue-400 font-medium">Interactive</span>
                       </button>
 
-                      {/* 4. Dark Mode */}
+                      {/* 4b. Download Android APK */}
                       <button
                         type="button"
-                        id="opt-toggle-theme"
+                        id="opt-download-apk"
                         onClick={() => {
-                          setIsDarkMode((prev) => !prev);
+                          setIsHeaderOptionsOpen(false);
+                          setActiveSection('Download APK');
                         }}
                         className="w-full flex items-center justify-between px-3 py-2.5 rounded-xl hover:bg-zinc-100 dark:hover:bg-zinc-800 text-zinc-800 dark:text-zinc-200 transition-colors cursor-pointer group"
                       >
                         <div className="flex items-center gap-2.5">
-                          <div className="w-7 h-7 rounded-lg bg-amber-50 dark:bg-amber-950/40 text-amber-500 flex items-center justify-center">
-                            {isDarkMode ? <Sun size={15} className="text-amber-500" /> : <Moon size={15} className="text-zinc-700 dark:text-zinc-300" />}
+                          <div className="w-7 h-7 rounded-lg bg-emerald-50 dark:bg-emerald-950/40 text-emerald-600 dark:text-emerald-400 flex items-center justify-center">
+                            <Smartphone size={15} />
                           </div>
                           <span className="font-semibold text-xs group-hover:text-zinc-950 dark:group-hover:text-white">
-                            Dark Mode
+                            Download Android APK
                           </span>
                         </div>
-                        <div className="flex items-center gap-2">
-                          <span className="text-[11px] text-zinc-400">
-                            {isDarkMode ? 'Enabled' : 'Disabled'}
-                          </span>
-                          <div className={`w-8 h-4.5 rounded-full p-0.5 transition-colors ${isDarkMode ? 'bg-amber-500' : 'bg-zinc-300 dark:bg-zinc-700'}`}>
-                            <div className={`w-3.5 h-3.5 rounded-full bg-white transition-transform ${isDarkMode ? 'translate-x-3.5' : 'translate-x-0'}`} />
-                          </div>
-                        </div>
+                        <span className="text-[11px] text-emerald-600 dark:text-emerald-400 font-medium">v1.0.0</span>
                       </button>
 
                       {/* 5. Notifications */}
@@ -2773,6 +5074,46 @@ export default function App() {
                           <span className="text-[11px] text-zinc-400">All Good</span>
                         )}
                       </button>
+
+                      {/* 6. Offline Mode & Toast Toggle */}
+                      <button
+                        type="button"
+                        id="opt-offline-mode"
+                        onClick={() => {
+                          setIsHeaderOptionsOpen(false);
+                          toggleSimulation();
+                        }}
+                        className={`w-full flex items-center justify-between px-3 py-2.5 rounded-xl transition-colors cursor-pointer group ${
+                          !isOnline
+                            ? 'bg-amber-50/80 dark:bg-amber-950/30 text-amber-900 dark:text-amber-200 hover:bg-amber-100 dark:hover:bg-amber-900/40'
+                            : 'hover:bg-zinc-100 dark:hover:bg-zinc-800 text-zinc-800 dark:text-zinc-200'
+                        }`}
+                      >
+                        <div className="flex items-center gap-2.5">
+                          <div className={`w-7 h-7 rounded-lg flex items-center justify-center ${
+                            !isOnline
+                              ? 'bg-amber-100 dark:bg-amber-900/50 text-amber-600 dark:text-amber-400'
+                              : 'bg-emerald-50 dark:bg-emerald-950/40 text-emerald-600 dark:text-emerald-400'
+                          }`}>
+                            {!isOnline ? <WifiOff size={15} /> : <Wifi size={15} />}
+                          </div>
+                          <div className="text-left">
+                            <span className="font-semibold text-xs group-hover:text-zinc-950 dark:group-hover:text-white block">
+                              Offline Mode Toast
+                            </span>
+                            <span className="text-[10px] text-zinc-400 dark:text-zinc-500">
+                              {!isOnline ? (isSimulatedOffline ? 'Simulated Offline' : 'Disconnected') : 'Online & Synchronized'}
+                            </span>
+                          </div>
+                        </div>
+                        <span className={`px-2 py-0.5 text-[10px] font-bold rounded-full border ${
+                          !isOnline
+                            ? 'bg-amber-500 text-white border-amber-600'
+                            : 'bg-zinc-100 dark:bg-zinc-800 text-zinc-600 dark:text-zinc-400 border-zinc-200 dark:border-zinc-700'
+                        }`}>
+                          {!isOnline ? 'Active' : 'Test Mode'}
+                        </span>
+                      </button>
                     </motion.div>
                   )}
                 </AnimatePresence>
@@ -2803,335 +5144,908 @@ export default function App() {
           {showSubTabsAndButtons && (
             <div
               id="section-subtabs-toolbar"
-              className="w-full bg-zinc-50 dark:bg-zinc-900/55 border-b border-zinc-200/80 dark:border-zinc-800 shrink-0 px-3 sm:px-6 lg:px-8 py-2.5 flex flex-col lg:flex-row items-stretch lg:items-center justify-between gap-3"
+              className="relative z-30 w-full bg-zinc-50/90 dark:bg-zinc-900/75 backdrop-blur-xs border-b border-zinc-200/80 dark:border-zinc-800 shrink-0 px-3 sm:px-4 md:px-6 lg:px-8 py-2 sm:py-2.5 flex flex-col xl:flex-row items-stretch xl:items-center justify-between gap-2.5 sm:gap-3 transition-all"
             >
-              {/* Sub-tabs bar without icons */}
-              <div
-                id="section-subtabs-bar"
-                className="overflow-x-auto scroll-smooth py-0.5 no-scrollbar"
-                style={{ WebkitOverflowScrolling: 'touch' }}
-              >
-                <div
-                  role="tablist"
-                  aria-label={`${activeSection} tabs`}
-                  className="flex items-center gap-1 sm:gap-1.5 p-1 bg-zinc-200/70 dark:bg-zinc-800 rounded-xl sm:rounded-2xl w-max min-w-full sm:min-w-0 sm:w-auto"
-                >
-                  {SUB_TABS.map((tab) => {
-                    const isTabActive = activeSubTab === tab;
-                    const tabSlug = tab.toLowerCase().replace(/\s+/g, '-');
-                    return (
-                      <button
-                        key={tab}
-                        id={`tab-${tabSlug}`}
-                        role="tab"
-                        aria-selected={isTabActive}
-                        onClick={() => {
-                          setActiveSubTab(tab);
-                          setSearchQuery('');
-                        }}
-                        className={`px-3 sm:px-4 py-2 text-xs sm:text-sm font-semibold rounded-lg sm:rounded-xl transition-all duration-150 whitespace-nowrap cursor-pointer min-h-[44px] flex items-center justify-center text-center touch-manipulation select-none ${
-                          isTabActive
-                            ? 'bg-white dark:bg-zinc-700 text-zinc-950 dark:text-zinc-50 shadow-xs'
-                            : 'text-zinc-600 dark:text-zinc-400 hover:text-zinc-950 dark:hover:text-zinc-100 hover:bg-zinc-300/40 dark:hover:bg-zinc-700/50 active:bg-zinc-300/60 dark:active:bg-zinc-700/80'
-                        }`}
-                      >
-                        {tab}
-                      </button>
-                    );
-                  })}
-                </div>
-              </div>
-
-              {/* Videos, News, Photos, Polls and Quiz Progress Bar */}
-              <div className="hidden xl:flex items-center gap-3 px-3 py-1.5 bg-white rounded-xl border border-zinc-200 shadow-2xs shrink-0">
-                <div className="text-left">
-                  <div className="flex items-center justify-between gap-3 text-[10px] font-bold text-zinc-500 uppercase tracking-wider mb-1">
-                    <span>Videos, News, Photos, Polls, Quiz, Shorts & Products</span>
-                    <span className="text-zinc-900 font-extrabold">{SUB_TABS.indexOf(activeSubTab) + 1} / 7</span>
-                  </div>
-                  <div className="w-28 bg-zinc-100 h-2 rounded-full overflow-hidden border border-zinc-200">
-                    <div 
-                      className="bg-zinc-900 h-full rounded-full transition-all duration-300" 
-                      style={{ width: `${((SUB_TABS.indexOf(activeSubTab) + 1) / 7) * 100}%` }} 
-                    />
-                  </div>
-                </div>
-              </div>
-
-              {/* Action Buttons & Search Input: Responsive for Mobile, Tablet, and Desktop */}
-              <div
-                id="section-action-buttons"
-                className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2 sm:gap-2.5 shrink-0 w-full lg:w-auto"
-              >
-                {/* Search Input for filtering current tabItems */}
-                <div className="relative w-full sm:w-44 md:w-52 lg:w-56 shrink-0">
-                  <input
-                    type="text"
-                    value={searchQuery}
-                    onChange={(e) => setSearchQuery(e.target.value)}
-                    placeholder={`Search ${currentItemLabel.toLowerCase()}...`}
-                    className="w-full pl-8 pr-7 py-2 text-xs bg-white border border-zinc-200 rounded-xl focus:outline-none focus:ring-2 focus:ring-zinc-900 text-zinc-900 placeholder:text-zinc-400 shadow-2xs min-h-[44px] sm:min-h-0"
-                  />
-                  <Search size={14} className="absolute left-2.5 top-1/2 -translate-y-1/2 text-zinc-400 pointer-events-none" />
-                  {searchQuery && (
+              {/* Responsive Sub-tabs bar for Laptop, Mobile, and Tablet with Usage-based Reordering */}
+              <div className="flex items-center gap-1.5 sm:gap-2 min-w-0 flex-1 max-w-full xl:max-w-[calc(100%-460px)] 2xl:max-w-none">
+                <div className="relative flex items-center min-w-0 flex-1">
+                  {/* Left scroll chevron button (Laptop, Tablet & Mobile) */}
+                  {canScrollTabsLeft && (
                     <button
                       type="button"
-                      onClick={() => setSearchQuery('')}
-                      className="absolute right-2 top-1/2 -translate-y-1/2 text-zinc-400 hover:text-zinc-600 p-1 cursor-pointer"
-                      title="Clear search"
+                      onClick={() => scrollSubTabs('left')}
+                      className="absolute left-0.5 sm:left-1 z-20 flex items-center justify-center w-7 h-7 sm:w-8 sm:h-8 rounded-full bg-white/95 dark:bg-zinc-800/95 backdrop-blur-xs border border-zinc-200/90 dark:border-zinc-700 shadow-md text-zinc-700 dark:text-zinc-200 hover:bg-zinc-100 dark:hover:bg-zinc-700 hover:text-zinc-950 dark:hover:text-white cursor-pointer transition-all active:scale-90 shrink-0"
+                      aria-label="Scroll tabs left"
+                      title="Scroll left"
                     >
-                      <X size={13} />
+                      <ChevronLeft size={16} />
+                    </button>
+                  )}
+
+                  {/* Left edge fade gradient for mobile, tablet, and laptop */}
+                  {canScrollTabsLeft && (
+                    <div className="absolute left-0 top-0 bottom-0 w-8 sm:w-10 bg-gradient-to-r from-zinc-50 dark:from-zinc-900 via-zinc-50/80 dark:via-zinc-900/60 to-transparent pointer-events-none z-10" />
+                  )}
+
+                  {/* The scrollable tabs list */}
+                  <div
+                    ref={subTabsBarRef}
+                    id="section-subtabs-bar"
+                    onWheel={handleTabsWheel}
+                    onMouseDown={handleTabsMouseDown}
+                    onMouseMove={handleTabsMouseMove}
+                    onMouseUp={handleTabsMouseUpOrLeave}
+                    onMouseLeave={handleTabsMouseUpOrLeave}
+                    className="overflow-x-auto scroll-smooth py-0.5 no-scrollbar w-full touch-pan-x cursor-grab active:cursor-grabbing select-none"
+                    style={{ WebkitOverflowScrolling: 'touch', overscrollBehaviorX: 'contain' }}
+                  >
+                    <div
+                      role="tablist"
+                      aria-label={`${activeSection} tabs`}
+                      className="flex items-center gap-1 sm:gap-1.5 p-1 bg-zinc-200/70 dark:bg-zinc-800/80 rounded-xl sm:rounded-2xl w-max min-w-full sm:min-w-0"
+                    >
+                      {currentOrderedSubTabs.map((tab, idx) => {
+                        const isTabActive = activeSubTab === tab;
+                        const tabSlug = tab.toLowerCase().replace(/\s+/g, '-');
+                        const tabCount = subTabsUsage[tab]?.count || 0;
+                        const isTopTab = isUsageSortEnabled && tabCount > 0 && idx === 0;
+
+                        return (
+                          <motion.button
+                            layout="position"
+                            transition={{ duration: 0.2, ease: 'easeOut' }}
+                            key={tab}
+                            id={`tab-${tabSlug}`}
+                            role="tab"
+                            aria-selected={isTabActive}
+                            onClick={() => {
+                              if (didDragTabsRef.current) return;
+                              recordSubTabUsage(tab);
+                              setItemsLoading(true);
+                              setActiveSubTab(tab);
+                              setSearchQuery('');
+                            }}
+                            className={`px-2.5 sm:px-3 md:px-4 py-1.5 sm:py-2 text-xs sm:text-xs md:text-sm font-semibold rounded-lg sm:rounded-xl transition-all duration-150 whitespace-nowrap cursor-pointer min-h-[38px] sm:min-h-[42px] flex items-center justify-center gap-1.5 text-center touch-manipulation select-none shrink-0 active:scale-[0.98] ${
+                              isTabActive
+                                ? 'bg-white dark:bg-zinc-700 text-zinc-950 dark:text-white shadow-xs font-bold'
+                                : 'text-zinc-600 dark:text-zinc-300 hover:text-zinc-950 dark:hover:text-white hover:bg-zinc-300/40 dark:hover:bg-zinc-700/50 active:bg-zinc-300/60 dark:active:bg-zinc-700/80'
+                            }`}
+                            title={`${tab}${isUsageSortEnabled && tabCount > 0 ? ` • ${tabCount} visit${tabCount === 1 ? '' : 's'}` : ''}`}
+                          >
+                            <span>{tab}</span>
+                            {isUsageSortEnabled && tabCount > 0 && (
+                              <span
+                                className={`text-[10px] px-1.5 py-0.5 rounded-full font-bold tabular-nums inline-flex items-center gap-0.5 leading-none transition-colors ${
+                                  isTabActive
+                                    ? 'bg-zinc-100 dark:bg-zinc-800 text-zinc-800 dark:text-zinc-200 border border-zinc-200/80 dark:border-zinc-700'
+                                    : 'bg-zinc-300/60 dark:bg-zinc-700/60 text-zinc-700 dark:text-zinc-300'
+                                }`}
+                                title={`${tabCount} interaction${tabCount === 1 ? '' : 's'}`}
+                              >
+                                {isTopTab && tabCount > 1 && (
+                                  <Flame size={10} className="text-amber-500 fill-amber-500 shrink-0" />
+                                )}
+                                <span>{tabCount}</span>
+                              </span>
+                            )}
+                          </motion.button>
+                        );
+                      })}
+                    </div>
+                  </div>
+
+                  {/* Right edge fade gradient for mobile, tablet, and laptop */}
+                  {canScrollTabsRight && (
+                    <div className="absolute right-0 top-0 bottom-0 w-8 sm:w-10 bg-gradient-to-l from-zinc-50 dark:from-zinc-900 via-zinc-50/80 dark:via-zinc-900/60 to-transparent pointer-events-none z-10" />
+                  )}
+
+                  {/* Right scroll chevron button (Laptop, Tablet & Mobile) */}
+                  {canScrollTabsRight && (
+                    <button
+                      type="button"
+                      onClick={() => scrollSubTabs('right')}
+                      className="absolute right-0.5 sm:right-1 z-20 flex items-center justify-center w-7 h-7 sm:w-8 sm:h-8 rounded-full bg-white/95 dark:bg-zinc-800/95 backdrop-blur-xs border border-zinc-200/90 dark:border-zinc-700 shadow-md text-zinc-700 dark:text-zinc-200 hover:bg-zinc-100 dark:hover:bg-zinc-700 hover:text-zinc-950 dark:hover:text-white cursor-pointer transition-all active:scale-90 shrink-0"
+                      aria-label="Scroll tabs right"
+                      title="Scroll right"
+                    >
+                      <ChevronRight size={16} />
                     </button>
                   )}
                 </div>
 
-                {/* Buttons: 2-column grid on mobile (<640px), flex row on tablet & desktop */}
-                <div className="grid grid-cols-2 sm:flex items-center gap-2 sm:gap-2.5 w-full sm:w-auto shrink-0">
-                  {/* Create Button */}
+                {/* Smart Usage Reorder Toggle & Stats Popover Button */}
+                <div className="relative shrink-0 z-40" ref={usageStatsRef}>
                   <button
-                    id={`btn-create-${currentItemLabel.toLowerCase().replace(/\s+/g, '-')}`}
                     type="button"
-                    onClick={handleCreateClick}
-                    className="w-full sm:w-auto flex items-center justify-center gap-1.5 px-3 sm:px-4 py-2.5 bg-zinc-900 hover:bg-zinc-800 active:bg-black text-white rounded-xl text-xs sm:text-sm font-bold transition-all cursor-pointer min-h-[44px] shadow-xs active:scale-[0.98] whitespace-nowrap"
+                    id="btn-subtabs-usage-reorder"
+                    onClick={() => setShowUsageStatsModal((prev) => !prev)}
+                    className={`flex items-center gap-1 sm:gap-1.5 px-2 sm:px-2.5 py-1.5 rounded-xl text-xs font-bold transition-all border cursor-pointer select-none min-h-[38px] sm:min-h-[42px] shrink-0 active:scale-95 ${
+                      showUsageStatsModal
+                        ? 'bg-amber-50/80 dark:bg-amber-950/40 text-amber-900 dark:text-amber-200 border-amber-300 dark:border-amber-700 ring-2 ring-amber-500/20 shadow-xs'
+                        : isUsageSortEnabled
+                        ? 'bg-white dark:bg-zinc-800 text-zinc-800 dark:text-zinc-200 border-zinc-200/90 dark:border-zinc-700 hover:border-zinc-300 dark:hover:border-zinc-600 shadow-2xs'
+                        : 'bg-zinc-100 dark:bg-zinc-800/60 text-zinc-500 dark:text-zinc-400 border-zinc-200/80 dark:border-zinc-700/80 hover:text-zinc-700 dark:hover:text-zinc-300'
+                    }`}
+                    title={
+                      isUsageSortEnabled
+                        ? `Transform tabs by usage order (${totalSubTabsInteractions} interaction${totalSubTabsInteractions === 1 ? '' : 's'}) - Click to manage`
+                        : 'Transform tabs by usage frequency - Click to open settings'
+                    }
+                    aria-label="Transform sub-tabs order settings"
+                    aria-haspopup="dialog"
+                    aria-expanded={showUsageStatsModal}
                   >
-                    <Plus size={16} className="shrink-0" />
-                    <span className="truncate">Create {currentItemLabel}</span>
+                    <ArrowUpDown size={14} className={isUsageSortEnabled ? 'text-amber-500 shrink-0' : 'text-zinc-400 shrink-0'} />
+                    <span className="hidden sm:inline text-[11px] font-bold">
+                      {isUsageSortEnabled ? 'Transform Order' : 'Transform'}
+                    </span>
+                    {isUsageSortEnabled && totalSubTabsInteractions > 0 && (
+                      <span className="text-[10px] px-1.5 py-0.2 rounded-full font-black bg-amber-100 dark:bg-amber-950/80 text-amber-800 dark:text-amber-300 border border-amber-200/80 dark:border-amber-800/80 shrink-0 tabular-nums">
+                        {totalSubTabsInteractions}
+                      </span>
+                    )}
+                    <ChevronDown
+                      size={13}
+                      className={`text-zinc-400 shrink-0 transition-transform duration-200 ${
+                        showUsageStatsModal ? 'rotate-180 text-zinc-700 dark:text-zinc-200' : ''
+                      }`}
+                    />
                   </button>
 
-                  {/* Deleted Button */}
-                  <button
-                    id={`btn-deleted-${currentItemLabel.toLowerCase().replace(/\s+/g, '-')}`}
-                    type="button"
-                    onClick={() => {
-                      setActiveModal({ type: 'deleted', item: currentItemLabel });
-                    }}
-                    className="w-full sm:w-auto flex items-center justify-center gap-1.5 px-3 sm:px-4 py-2.5 bg-zinc-200/90 hover:bg-zinc-300 text-zinc-800 rounded-xl text-xs sm:text-sm font-bold transition-all cursor-pointer min-h-[44px] active:scale-[0.98] whitespace-nowrap"
-                  >
-                    <Trash2 size={15} className="text-zinc-600 shrink-0" />
-                    <span className="truncate">Deleted {currentItemLabel}</span>
-                  </button>
+                  {/* Usage Stats & Settings Popover Dropdown with Smooth Animation */}
+                  <AnimatePresence>
+                    {showUsageStatsModal && (
+                      <motion.div
+                        id="subtabs-usage-stats-popover"
+                        initial={{ opacity: 0, scale: 0.96, y: -6 }}
+                        animate={{ opacity: 1, scale: 1, y: 0 }}
+                        exit={{ opacity: 0, scale: 0.96, y: -6 }}
+                        transition={{ duration: 0.16, ease: 'easeOut' }}
+                        className="absolute right-0 top-full mt-2 w-72 sm:w-80 max-w-[calc(100vw-24px)] bg-white dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-800 rounded-2xl shadow-2xl p-4 z-50 text-zinc-900 dark:text-zinc-100 origin-top-right overflow-hidden"
+                      >
+                        {/* Header */}
+                        <div className="flex items-center justify-between pb-3 border-b border-zinc-100 dark:border-zinc-800">
+                          <div className="flex items-center gap-2">
+                            <div className="w-7 h-7 rounded-lg bg-amber-100 dark:bg-amber-950/60 text-amber-600 dark:text-amber-400 flex items-center justify-center shrink-0">
+                              <ArrowUpDown size={15} />
+                            </div>
+                            <div>
+                              <h4 className="text-xs font-bold text-zinc-900 dark:text-white">Transform & Usage Order</h4>
+                              <p className="text-[10px] text-zinc-500 dark:text-zinc-400">Reorders tabs by interaction frequency</p>
+                            </div>
+                          </div>
+                          <button
+                            type="button"
+                            onClick={() => setShowUsageStatsModal(false)}
+                            className="p-1 text-zinc-400 hover:text-zinc-700 dark:hover:text-zinc-200 rounded-lg cursor-pointer transition-colors"
+                            aria-label="Close"
+                          >
+                            <X size={15} />
+                          </button>
+                        </div>
+
+                        {/* Toggle auto-reorder */}
+                        <div className="flex items-center justify-between py-3 border-b border-zinc-100 dark:border-zinc-800">
+                          <div>
+                            <span className="text-xs font-semibold text-zinc-800 dark:text-zinc-200 block">Auto-Transform by Usage</span>
+                            <span className="text-[10px] text-zinc-500 dark:text-zinc-400 block">Positions most visited tabs first</span>
+                          </div>
+                          <button
+                            type="button"
+                            onClick={toggleUsageSort}
+                            className={`relative inline-flex h-6 w-11 shrink-0 items-center rounded-full transition-colors cursor-pointer focus:outline-none focus:ring-2 focus:ring-amber-500/30 ${
+                              isUsageSortEnabled ? 'bg-amber-500' : 'bg-zinc-300 dark:bg-zinc-700'
+                            }`}
+                            role="switch"
+                            aria-checked={isUsageSortEnabled}
+                          >
+                            <span
+                              className={`inline-block h-4 w-4 transform rounded-full bg-white shadow-xs transition-transform duration-200 ease-in-out ${
+                                isUsageSortEnabled ? 'translate-x-6' : 'translate-x-1'
+                              }`}
+                            />
+                          </button>
+                        </div>
+
+                        {/* Tabs Breakdown */}
+                        <div className="py-2.5 max-h-56 overflow-y-auto space-y-1.5 no-scrollbar">
+                          <div className="flex items-center justify-between text-[10px] font-bold text-zinc-400 uppercase tracking-wider mb-1 px-1">
+                            <span>Category</span>
+                            <span>Interactions</span>
+                          </div>
+                          {currentOrderedSubTabs.map((tab, idx) => {
+                            const count = subTabsUsage[tab]?.count || 0;
+                            const pct = Math.round((count / highestSectionUsage) * 100);
+                            return (
+                              <div
+                                key={tab}
+                                className={`p-1.5 rounded-xl transition-colors ${
+                                  tab === activeSubTab
+                                    ? 'bg-zinc-100 dark:bg-zinc-800/80 font-bold'
+                                    : 'hover:bg-zinc-50 dark:hover:bg-zinc-800/40'
+                                }`}
+                              >
+                                <div className="flex items-center justify-between text-xs">
+                                  <span className="flex items-center gap-1.5 truncate">
+                                    <span className="text-[10px] font-mono text-zinc-400 w-4 text-center">
+                                      {idx + 1}
+                                    </span>
+                                    <span className="truncate">{tab}</span>
+                                    {idx === 0 && count > 0 && (
+                                      <span className="text-[9px] px-1.5 py-0.2 rounded-full font-black bg-amber-100 dark:bg-amber-950/70 text-amber-700 dark:text-amber-300 flex items-center gap-0.5">
+                                        <Flame size={9} className="fill-amber-500 text-amber-500" /> Top
+                                      </span>
+                                    )}
+                                  </span>
+                                  <span className="text-xs font-semibold tabular-nums text-zinc-600 dark:text-zinc-300 shrink-0">
+                                    {count} {count === 1 ? 'visit' : 'visits'}
+                                  </span>
+                                </div>
+                                {count > 0 && (
+                                  <div className="w-full bg-zinc-200/70 dark:bg-zinc-800 rounded-full h-1 mt-1 overflow-hidden">
+                                    <div
+                                      className="bg-amber-500 h-1 rounded-full transition-all duration-300"
+                                      style={{ width: `${Math.max(8, pct)}%` }}
+                                    />
+                                  </div>
+                                )}
+                              </div>
+                            );
+                          })}
+                        </div>
+
+                        {/* Footer Actions */}
+                        <div className="pt-3 border-t border-zinc-100 dark:border-zinc-800 flex items-center justify-between gap-2">
+                          <button
+                            type="button"
+                            onClick={() => {
+                              resetSubTabsUsage();
+                              setActionNotice('Sub-tabs usage statistics reset to default order.');
+                              setTimeout(() => setActionNotice(''), 3000);
+                            }}
+                            className="flex items-center gap-1 px-2.5 py-1.5 text-xs text-rose-600 dark:text-rose-400 hover:bg-rose-50 dark:hover:bg-rose-950/40 rounded-xl transition-colors cursor-pointer font-semibold"
+                            title="Reset click counts back to 0"
+                          >
+                            <RotateCcw size={12} />
+                            <span>Reset Order</span>
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => setShowUsageStatsModal(false)}
+                            className="px-3 py-1.5 text-xs font-bold bg-zinc-900 dark:bg-zinc-100 text-white dark:text-zinc-900 rounded-xl hover:bg-zinc-800 dark:hover:bg-white transition-colors cursor-pointer"
+                          >
+                            Done
+                          </button>
+                        </div>
+                      </motion.div>
+                    )}
+                  </AnimatePresence>
                 </div>
+              </div>
+
+              {/* Action Buttons & Search Input: Responsive for Mobile, Tablet, and Desktop / Laptop */}
+              {activeSection !== 'Solo Parent' && (
+                <div
+                  id="section-action-buttons"
+                  ref={actionButtonsRef}
+                  className="flex flex-col sm:flex-row items-stretch sm:items-center justify-between sm:justify-end gap-3 sm:gap-4 shrink-0 w-full xl:w-auto"
+                >
+                  {/* Search Input for filtering current tabItems */}
+                  <div className="relative w-full sm:w-48 md:w-56 lg:w-60 xl:w-56 shrink-0">
+                      <input
+                        type="text"
+                        value={searchQuery}
+                        onChange={(e) => setSearchQuery(e.target.value)}
+                        onFocus={() => setIsSearchDropdownOpen(true)}
+                        onBlur={handleSearchBlur}
+                        placeholder={`Search ${currentItemLabel.toLowerCase()}...`}
+                        className="w-full pl-8 pr-7 py-2 text-xs bg-white dark:bg-zinc-800 border border-zinc-200 dark:border-zinc-700 rounded-xl focus:outline-none focus:ring-2 focus:ring-zinc-900 dark:focus:ring-zinc-100 text-zinc-900 dark:text-zinc-100 placeholder:text-zinc-400 shadow-2xs min-h-[40px] sm:min-h-0"
+                      />
+                      <Search size={14} className="absolute left-2.5 top-1/2 -translate-y-1/2 text-zinc-400 pointer-events-none" />
+                      {isSearchDropdownOpen && (
+                        <div ref={searchDropdownRef} className="absolute top-full z-50 mt-1 w-full bg-white dark:bg-zinc-800 border border-zinc-200 dark:border-zinc-700 rounded-xl shadow-lg p-2 text-xs">
+                          {recentQueries.length > 0 && (
+                            <>
+                              <div className="font-bold text-zinc-400 mb-1 px-2">Recent</div>
+                              {recentQueries.map((q) => (
+                                <div key={q} className="px-2 py-1 cursor-pointer hover:bg-zinc-100 dark:hover:bg-zinc-700 rounded-lg text-zinc-700 dark:text-zinc-200" onMouseDown={() => { setSearchQuery(q); setIsSearchDropdownOpen(false); }}>{q}</div>
+                              ))}
+                            </>
+                          )}
+                          <div className="font-bold text-zinc-400 mb-1 mt-2 px-2">Popular Tags</div>
+                          {availableTags.slice(0, 5).map((t) => (
+                            <div key={t.name} className="px-2 py-1 cursor-pointer hover:bg-zinc-100 dark:hover:bg-zinc-700 rounded-lg text-zinc-700 dark:text-zinc-200" onMouseDown={() => { setSelectedTagFilter(t.name); setSearchQuery(''); setIsSearchDropdownOpen(false); }}>#{t.name}</div>
+                          ))}
+                        </div>
+                      )}
+                    {searchQuery && (
+                      <button
+                        type="button"
+                        onClick={() => setSearchQuery('')}
+                        className="absolute right-2 top-1/2 -translate-y-1/2 text-zinc-400 hover:text-zinc-600 dark:hover:text-zinc-300 p-1 cursor-pointer"
+                        title="Clear search"
+                      >
+                        <X size={13} />
+                      </button>
+                    )}
+                  </div>
+
+                  {/* Buttons: 2-column grid on mobile (<640px), flex row on tablet & desktop / laptop */}
+                  <div className="grid grid-cols-2 sm:flex items-center gap-2 sm:gap-2.5 w-full sm:w-auto shrink-0">
+                    {/* Create Button */}
+                    <button
+                      id={`btn-create-${currentItemLabel.toLowerCase().replace(/\s+/g, '-')}`}
+                      type="button"
+                      onClick={handleCreateClick}
+                      className="w-full sm:w-auto flex items-center justify-center gap-1.5 px-3 sm:px-4 py-2 sm:py-2.5 bg-[#3895CF] hover:bg-[#2d7eb3] text-white rounded-xl text-xs sm:text-sm font-bold transition-all cursor-pointer min-h-[40px] sm:min-h-[42px] shadow-xs active:scale-[0.98] whitespace-nowrap"
+                    >
+                      <Plus size={16} className="shrink-0" />
+                      <span className="truncate">Create {currentItemLabel}</span>
+                    </button>
+
+                    {/* Deleted Button */}
+                    <button
+                      id={`btn-deleted-${currentItemLabel.toLowerCase().replace(/\s+/g, '-')}`}
+                      type="button"
+                      onClick={() => {
+                        setActiveModal({ type: 'deleted', item: currentItemLabel });
+                      }}
+                      className="w-full sm:w-auto flex items-center justify-center gap-1.5 px-3 sm:px-4 py-2 sm:py-2.5 bg-zinc-200/90 dark:bg-zinc-800 hover:bg-zinc-300 dark:hover:bg-zinc-700 text-zinc-800 dark:text-zinc-200 rounded-xl text-xs sm:text-sm font-bold transition-all cursor-pointer min-h-[40px] sm:min-h-[42px] active:scale-[0.98] whitespace-nowrap border border-transparent dark:border-zinc-700"
+                    >
+                      <Trash2 size={15} className="text-zinc-600 dark:text-zinc-400 shrink-0" />
+                      <span className="truncate">Deleted {currentItemLabel}</span>
+                    </button>
+
+
+                  </div>
+                </div>
+              )}
+            </div>
+          )}
+
+          {/* Pending Collaboration Email Banner (Accept or Decline up to 20 collaborations) */}
+          {pendingCollabInvites.length > 0 && !dismissedCollabBanner && (
+            <div className="mx-4 sm:mx-6 lg:mx-8 mt-3 p-3 rounded-xl text-xs font-semibold flex items-center justify-between border gap-3 bg-indigo-50 dark:bg-indigo-950/40 border-indigo-200 dark:border-indigo-800 text-indigo-900 dark:text-indigo-200">
+              <div className="flex items-center gap-2.5 min-w-0">
+                <Mail size={16} className="text-indigo-600 dark:text-indigo-400 shrink-0" />
+                <span className="leading-tight">
+                  You have <strong>{pendingCollabInvites.length}</strong> pending collaboration email invite{pendingCollabInvites.length > 1 ? 's' : ''}. Accept or decline up to {MAX_COLLABORATION_INVITES} invites ({acceptedCollabCount}/{MAX_COLLABORATION_INVITES} used).
+                </span>
+              </div>
+              <div className="flex items-center gap-2 shrink-0">
+                <button
+                  type="button"
+                  onClick={() => setShowCollaborationInvitesModal(true)}
+                  className="px-3 py-1.5 bg-indigo-600 hover:bg-indigo-700 text-white rounded-lg text-xs font-bold transition-all cursor-pointer whitespace-nowrap"
+                >
+                  Review Emails
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setDismissedCollabBanner(true)}
+                  className="p-1 text-indigo-500 hover:text-indigo-800 dark:hover:text-indigo-100 cursor-pointer"
+                  aria-label="Dismiss collaboration banner"
+                >
+                  <X size={14} />
+                </button>
               </div>
             </div>
           )}
 
           {/* Action Success Alert Notification */}
-          {actionNotice && (
-            <div
-              className={`mx-4 sm:mx-6 lg:mx-8 mt-3 p-3 rounded-xl text-xs font-semibold flex items-center justify-between border gap-2 ${
-                actionNotice.toLowerCase().includes('quota') || actionNotice.toLowerCase().includes('exceeded')
-                  ? 'bg-rose-50 border-rose-200 text-rose-800'
-                  : 'bg-emerald-50 border-emerald-200 text-emerald-800'
-              }`}
-            >
-              <div className="flex items-center gap-2 flex-1 flex-wrap sm:flex-nowrap min-w-0">
-                <div className="flex items-center gap-2 flex-1 min-w-0">
-                  {actionNotice.toLowerCase().includes('quota') || actionNotice.toLowerCase().includes('exceeded') ? (
-                    <AlertCircle size={16} className="text-rose-600 shrink-0" />
-                  ) : (
-                    <CheckCircle size={16} className="text-emerald-600 shrink-0" />
-                  )}
-                  <span className="leading-tight">{actionNotice}</span>
-                </div>
-                {(actionNotice.toLowerCase().includes('quota') || actionNotice.toLowerCase().includes('exceeded')) && (
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setActiveSection('Upgrade');
-                      setActionNotice('');
-                    }}
-                    className="ml-auto sm:ml-2 px-3 py-1 bg-rose-600 hover:bg-rose-700 text-white rounded-lg text-xs font-bold transition-all cursor-pointer shadow-2xs whitespace-nowrap flex items-center gap-1 active:scale-95 shrink-0"
-                  >
-                    <Sparkles size={13} className="text-amber-300 shrink-0" />
-                    <span>Upgrade Plan</span>
-                  </button>
-                )}
-              </div>
-              <button
-                type="button"
-                onClick={() => setActionNotice('')}
-                className={`p-1 cursor-pointer shrink-0 ${
-                  actionNotice.toLowerCase().includes('quota') || actionNotice.toLowerCase().includes('exceeded')
-                    ? 'text-rose-600 hover:text-rose-900'
-                    : 'text-emerald-600 hover:text-emerald-900'
+          {actionNotice && (() => {
+            const isQuotaError =
+              (actionNotice.toLowerCase().includes('quota limit') ||
+                actionNotice.toLowerCase().includes('limit exceeded') ||
+                (actionNotice.toLowerCase().includes('quota') && actionNotice.toLowerCase().includes('exceeded'))) &&
+              !actionNotice.toLowerCase().includes('success');
+            return (
+              <div
+                className={`mx-4 sm:mx-6 lg:mx-8 mt-3 p-3 rounded-xl text-xs font-semibold flex items-center justify-between border gap-2 ${
+                  isQuotaError
+                    ? 'bg-rose-50 border-rose-200 text-rose-800'
+                    : 'bg-emerald-50 border-emerald-200 text-emerald-800'
                 }`}
               >
-                <X size={14} />
-              </button>
-            </div>
-          )}
+                <div className="flex items-center gap-2 flex-1 flex-wrap sm:flex-nowrap min-w-0">
+                  <div className="flex items-center gap-2 flex-1 min-w-0">
+                    {isQuotaError ? (
+                      <AlertCircle size={16} className="text-rose-600 shrink-0" />
+                    ) : (
+                      <CheckCircle size={16} className="text-emerald-600 shrink-0" />
+                    )}
+                    <span className="leading-tight">{actionNotice}</span>
+                  </div>
+                  {isQuotaError && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setActiveSection('Upgrade');
+                        setActionNotice('');
+                      }}
+                      className="ml-auto sm:ml-2 px-3 py-1 bg-rose-600 hover:bg-rose-700 text-white rounded-lg text-xs font-bold transition-all cursor-pointer shadow-2xs whitespace-nowrap flex items-center gap-1 active:scale-95 shrink-0"
+                    >
+                      <Sparkles size={13} className="text-amber-300 shrink-0" />
+                      <span>Upgrade Plan</span>
+                    </button>
+                  )}
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setActionNotice('')}
+                  className={`p-1 cursor-pointer shrink-0 ${
+                    isQuotaError
+                      ? 'text-rose-600 hover:text-rose-900'
+                      : 'text-emerald-600 hover:text-emerald-900'
+                  }`}
+                >
+                  <X size={14} />
+                </button>
+              </div>
+            );
+          })()}
 
           {/* Main Page Area */}
-          <div className="flex-1 p-3.5 sm:p-6 lg:p-8 flex items-center justify-center overflow-auto min-h-0">
-            {!showSubTabsAndButtons ? (
-              <div className="w-full h-full overflow-y-auto p-2 sm:p-4">
+          {['Pages', 'Events'].includes(activeSection) ? (
+            <div className="flex-1 w-full h-full min-h-0 overflow-hidden flex flex-col p-0">
+              {activeSection === 'Pages' && (
+                <PagesEventsManager
+                  type="Pages"
+                  currentUser={currentUser}
+                  currentUserProfile={currentUserProfile}
+                  quotaCounts={quotaCounts}
+                  activeTier={activeQuotaTier}
+                  onActionNotice={setActionNotice}
+                  onSelectTier={() => setActiveSection('Upgrade')}
+                />
+              )}
+              {activeSection === 'Events' && (
+                <PagesEventsManager
+                  type="Events"
+                  currentUser={currentUser}
+                  currentUserProfile={currentUserProfile}
+                  quotaCounts={quotaCounts}
+                  activeTier={activeQuotaTier}
+                  onActionNotice={setActionNotice}
+                  onSelectTier={() => setActiveSection('Upgrade')}
+                />
+              )}
+            </div>
+          ) : (
+            <div className="flex-1 p-3.5 sm:p-6 lg:p-8 flex items-center justify-center overflow-auto min-h-0">
+              {!showSubTabsAndButtons ? (
+                <div className="w-full h-full overflow-y-auto p-2 sm:p-4">
                 {activeSection === 'Home' && (
-                  <div className="w-full h-full max-w-6xl mx-auto space-y-6 sm:space-y-8 py-2">
+                  <div className="w-full h-full max-w-7xl mx-auto space-y-6 sm:space-y-8 py-3">
                     {/* Welcome Header */}
-                    <div className="flex flex-col md:flex-row md:items-center md:justify-between gap-4 bg-gradient-to-r from-zinc-50 to-zinc-100/50 dark:from-zinc-900 dark:to-zinc-900/30 p-5 sm:p-6 rounded-3xl border border-zinc-200/60 dark:border-zinc-800">
-                      <div>
-                        <h2 className="text-xl sm:text-2xl font-black text-zinc-900 dark:text-zinc-50 leading-tight">
-                          Welcome Back, {currentUserProfile?.fullName || currentUser?.displayName || currentUser?.email?.split('@')[0] || 'Creator'}!
+                    <div className="flex flex-col md:flex-row md:items-center md:justify-between gap-5 bg-gradient-to-r from-zinc-50 via-white to-zinc-100/60 dark:from-zinc-900 dark:via-zinc-900/80 dark:to-zinc-900/40 p-6 sm:p-8 rounded-3xl border border-zinc-200/80 dark:border-zinc-800 shadow-xs">
+                      <div className="space-y-1">
+                        <div className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg text-[10px] font-black uppercase tracking-wider bg-emerald-50 dark:bg-emerald-950/50 text-emerald-700 dark:text-emerald-300 border border-emerald-200 dark:border-emerald-800/60 mb-2">
+                          <span className="w-2 h-2 rounded-full bg-emerald-500 animate-pulse" />
+                          Desktop Workspace Active
+                        </div>
+                        <h2 className="text-xl sm:text-3xl font-black text-zinc-900 dark:text-zinc-50 tracking-tight">
+                          {getGreeting()}, {currentUserProfile?.fullName || currentUser?.displayName || currentUser?.email?.split('@')[0] || 'Creator'}!
                         </h2>
-                        <p className="text-xs sm:text-sm text-zinc-500 dark:text-zinc-400 mt-1 font-medium">
-                          Here is the real-time engagement and interaction metrics for your workspace.
+                        <p className="text-xs sm:text-sm text-zinc-500 dark:text-zinc-400 font-medium">
+                          Real-time engagement, multimodal content metrics, and workspace performance overview.
                         </p>
                       </div>
-                      <div className="flex items-center gap-2 shrink-0">
-                        <span className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-bold bg-zinc-900 text-white dark:bg-zinc-800 dark:text-zinc-200 shadow-2xs">
-                          <TrendingUp size={13} className="text-emerald-400 animate-pulse" />
-                          Live Channels
+                      <div className="flex items-center gap-3 shrink-0">
+                        <span className="inline-flex items-center gap-2 px-4 py-2 rounded-2xl text-xs font-extrabold bg-zinc-900 text-white dark:bg-zinc-800 dark:text-zinc-100 shadow-sm border border-zinc-800">
+                          <TrendingUp size={14} className="text-emerald-400 animate-pulse" />
+                          Live Sync Enabled
                         </span>
                       </div>
                     </div>
 
+                    {/* Analytics KPI Header & Toggle */}
+                    <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 px-1">
+                      <div className="flex items-center gap-2.5">
+                        <div className="w-8 h-8 rounded-xl bg-blue-50 dark:bg-blue-950/40 text-blue-600 dark:text-blue-400 flex items-center justify-center shrink-0 border border-blue-200/50 dark:border-blue-800/50">
+                          <BarChart3 size={16} />
+                        </div>
+                        <div>
+                          <div className="flex items-center gap-2">
+                            <h3 className="text-sm sm:text-base font-black text-zinc-900 dark:text-zinc-50 tracking-tight">
+                              Analytics KPI Overview
+                            </h3>
+                            <span className="text-[10px] font-extrabold uppercase px-2 py-0.5 rounded-full bg-zinc-100 dark:bg-zinc-800 text-zinc-600 dark:text-zinc-400 border border-zinc-200 dark:border-zinc-700/60">
+                              8 Core Metrics
+                            </span>
+                          </div>
+                          <p className="text-xs text-zinc-500 dark:text-zinc-400">
+                            Real-time engagement telemetry across all published channels.
+                          </p>
+                        </div>
+                      </div>
+
+                      {/* 'Show Detailed Metrics' Toggle Button */}
+                      <button
+                        type="button"
+                        onClick={toggleDetailedMetrics}
+                        className={`inline-flex items-center gap-3 px-3.5 py-1.5 sm:py-2 rounded-2xl text-xs font-bold transition-all shadow-2xs border cursor-pointer select-none ${
+                          showDetailedMetrics
+                            ? 'bg-blue-50 border-blue-300 text-blue-700 dark:bg-blue-950/40 dark:border-blue-800/80 dark:text-blue-300 ring-2 ring-blue-500/20'
+                            : 'bg-white dark:bg-zinc-900 border-zinc-200/80 dark:border-zinc-800/80 text-zinc-700 dark:text-zinc-300 hover:bg-zinc-50 dark:hover:bg-zinc-800/60'
+                        }`}
+                        role="switch"
+                        aria-checked={showDetailedMetrics}
+                        title="Toggle secondary metrics like Top Performing Category and Weekly Change % for each card"
+                      >
+                        <div className="flex items-center gap-2">
+                          <SlidersHorizontal size={14} className={showDetailedMetrics ? 'text-blue-600 dark:text-blue-400' : 'text-zinc-400'} />
+                          <span>Show Detailed Metrics</span>
+                        </div>
+                        <div
+                          className={`w-9 h-5 rounded-full p-0.5 transition-colors duration-200 ease-in-out relative flex items-center ${
+                            showDetailedMetrics ? 'bg-blue-600' : 'bg-zinc-300 dark:bg-zinc-700'
+                          }`}
+                        >
+                          <div
+                            className={`w-4 h-4 rounded-full bg-white shadow-xs transform transition-transform duration-200 ease-in-out ${
+                              showDetailedMetrics ? 'translate-x-4' : 'translate-x-0'
+                            }`}
+                          />
+                        </div>
+                      </button>
+                    </div>
+
                     {/* Analytics KPI Grid */}
-                    <div className="grid grid-cols-2 sm:grid-cols-4 xl:grid-cols-8 gap-3 sm:gap-4">
+                    <div className="grid grid-cols-2 sm:grid-cols-4 xl:grid-cols-4 2xl:grid-cols-8 gap-4 sm:gap-5">
                       {/* Likes Card */}
-                      <div className="bg-white dark:bg-zinc-900 border border-zinc-200/80 dark:border-zinc-800/80 rounded-2xl p-4 sm:p-5 flex flex-col justify-between shadow-2xs min-h-[110px] sm:min-h-[120px] transition-all hover:shadow-sm">
-                        <div className="flex items-center justify-between">
-                          <span className="text-xs font-black text-zinc-500 dark:text-zinc-400 uppercase tracking-wider">Likes</span>
-                          <div className="w-8 h-8 rounded-lg bg-rose-50 dark:bg-rose-950/40 text-rose-500 flex items-center justify-center">
-                            <Heart size={16} fill="currentColor" className="text-rose-500" />
+                      <div className={`bg-white dark:bg-zinc-900 border border-zinc-200/80 dark:border-zinc-800/80 rounded-2xl p-4 sm:p-5 flex flex-col justify-between shadow-2xs transition-all hover:shadow-sm ${showDetailedMetrics ? 'min-h-[195px] ring-1 ring-rose-500/10' : 'min-h-[110px] sm:min-h-[120px]'}`}>
+                        <div>
+                          <div className="flex items-center justify-between">
+                            <span className="text-xs font-black text-zinc-500 dark:text-zinc-400 uppercase tracking-wider">Likes</span>
+                            <div className="w-8 h-8 rounded-lg bg-rose-50 dark:bg-rose-950/40 text-rose-500 flex items-center justify-center">
+                              <Heart size={16} fill="currentColor" className="text-rose-500" />
+                            </div>
+                          </div>
+                          <div className="mt-2.5">
+                            <p className="text-2xl sm:text-3xl font-black text-zinc-950 dark:text-zinc-50 leading-none">
+                              {(firestoreOverallMetrics?.totalLikes ?? analyticsData.totalLikes).toLocaleString()}
+                            </p>
+                            <p className="text-[10px] text-zinc-400 dark:text-zinc-500 mt-1 font-semibold flex items-center gap-1">
+                              <TrendingUp size={10} className="text-emerald-500" />
+                              <span>Direct user actions</span>
+                            </p>
                           </div>
                         </div>
-                        <div className="mt-2.5">
-                          <p className="text-2xl sm:text-3xl font-black text-zinc-950 dark:text-zinc-50 leading-none">
-                            {(firestoreOverallMetrics?.totalLikes ?? analyticsData.totalLikes).toLocaleString()}
-                          </p>
-                          <p className="text-[10px] text-zinc-400 dark:text-zinc-500 mt-1 font-semibold flex items-center gap-1">
-                            <TrendingUp size={10} className="text-emerald-500" />
-                            <span>Direct user actions</span>
-                          </p>
-                        </div>
+
+                        {showDetailedMetrics && (
+                          <div className="mt-3 pt-2.5 border-t border-zinc-100 dark:border-zinc-800/80 space-y-1.5 text-[10px] sm:text-[11px] animate-fadeIn">
+                            <div className="flex items-center justify-between gap-1">
+                              <span className="text-zinc-400 dark:text-zinc-500 font-medium">Top Category</span>
+                              <span className="font-bold text-zinc-800 dark:text-zinc-200 truncate max-w-[100px] text-right" title={topCategoryMetrics.likes.display}>
+                                {topCategoryMetrics.likes.display}
+                              </span>
+                            </div>
+                            <div className="flex items-center justify-between gap-1">
+                              <span className="text-zinc-400 dark:text-zinc-500 font-medium">Weekly Change</span>
+                              <span className="inline-flex items-center gap-0.5 font-bold text-emerald-600 dark:text-emerald-400">
+                                <TrendingUp size={10} />
+                                +14.8%
+                              </span>
+                            </div>
+                            <div className="flex items-center justify-between gap-1">
+                              <span className="text-zinc-400 dark:text-zinc-500 font-medium">Avg / Post</span>
+                              <span className="font-semibold text-zinc-600 dark:text-zinc-400">
+                                24.5
+                              </span>
+                            </div>
+                          </div>
+                        )}
                       </div>
 
                       {/* Reacts Card */}
-                      <div className="bg-white dark:bg-zinc-900 border border-zinc-200/80 dark:border-zinc-800/80 rounded-2xl p-4 sm:p-5 flex flex-col justify-between shadow-2xs min-h-[110px] sm:min-h-[120px] transition-all hover:shadow-sm">
-                        <div className="flex items-center justify-between">
-                          <span className="text-xs font-black text-zinc-500 dark:text-zinc-400 uppercase tracking-wider">Reactions</span>
-                          <div className="w-8 h-8 rounded-lg bg-amber-50 dark:bg-amber-950/40 text-amber-500 flex items-center justify-center">
-                            <Smile size={16} className="text-amber-500" />
+                      <div className={`bg-white dark:bg-zinc-900 border border-zinc-200/80 dark:border-zinc-800/80 rounded-2xl p-4 sm:p-5 flex flex-col justify-between shadow-2xs transition-all hover:shadow-sm ${showDetailedMetrics ? 'min-h-[195px] ring-1 ring-amber-500/10' : 'min-h-[110px] sm:min-h-[120px]'}`}>
+                        <div>
+                          <div className="flex items-center justify-between">
+                            <span className="text-xs font-black text-zinc-500 dark:text-zinc-400 uppercase tracking-wider">Reactions</span>
+                            <div className="w-8 h-8 rounded-lg bg-amber-50 dark:bg-amber-950/40 text-amber-500 flex items-center justify-center">
+                              <Smile size={16} className="text-amber-500" />
+                            </div>
+                          </div>
+                          <div className="mt-2.5">
+                            <p className="text-2xl sm:text-3xl font-black text-zinc-950 dark:text-zinc-50 leading-none">
+                              {(firestoreOverallMetrics?.totalReacts ?? analyticsData.totalReacts).toLocaleString()}
+                            </p>
+                            <div className="flex items-center gap-1 mt-1 text-[10px] text-zinc-400 dark:text-zinc-500 font-semibold">
+                              <span>👍 ❤️ 😂 😮</span>
+                            </div>
                           </div>
                         </div>
-                        <div className="mt-2.5">
-                          <p className="text-2xl sm:text-3xl font-black text-zinc-950 dark:text-zinc-50 leading-none">
-                            {(firestoreOverallMetrics?.totalReacts ?? analyticsData.totalReacts).toLocaleString()}
-                          </p>
-                          <div className="flex items-center gap-1 mt-1 text-[10px] text-zinc-400 dark:text-zinc-500 font-semibold">
-                            <span>👍 ❤️ 😂 😮</span>
+
+                        {showDetailedMetrics && (
+                          <div className="mt-3 pt-2.5 border-t border-zinc-100 dark:border-zinc-800/80 space-y-1.5 text-[10px] sm:text-[11px] animate-fadeIn">
+                            <div className="flex items-center justify-between gap-1">
+                              <span className="text-zinc-400 dark:text-zinc-500 font-medium">Top Category</span>
+                              <span className="font-bold text-zinc-800 dark:text-zinc-200 truncate max-w-[100px] text-right" title={topCategoryMetrics.reacts.display}>
+                                {topCategoryMetrics.reacts.display}
+                              </span>
+                            </div>
+                            <div className="flex items-center justify-between gap-1">
+                              <span className="text-zinc-400 dark:text-zinc-500 font-medium">Weekly Change</span>
+                              <span className="inline-flex items-center gap-0.5 font-bold text-emerald-600 dark:text-emerald-400">
+                                <TrendingUp size={10} />
+                                +11.2%
+                              </span>
+                            </div>
+                            <div className="flex items-center justify-between gap-1">
+                              <span className="text-zinc-400 dark:text-zinc-500 font-medium">Top Reaction</span>
+                              <span className="font-semibold text-zinc-600 dark:text-zinc-400">
+                                ❤️ Love (62%)
+                              </span>
+                            </div>
                           </div>
-                        </div>
+                        )}
                       </div>
 
                       {/* Shares Card */}
-                      <div className="bg-white dark:bg-zinc-900 border border-zinc-200/80 dark:border-zinc-800/80 rounded-2xl p-4 sm:p-5 flex flex-col justify-between shadow-2xs min-h-[110px] sm:min-h-[120px] transition-all hover:shadow-sm">
-                        <div className="flex items-center justify-between">
-                          <span className="text-xs font-black text-zinc-500 dark:text-zinc-400 uppercase tracking-wider">Shares</span>
-                          <div className="w-8 h-8 rounded-lg bg-sky-50 dark:bg-sky-950/40 text-sky-500 flex items-center justify-center">
-                            <Share2 size={16} className="text-sky-500" />
+                      <div className={`bg-white dark:bg-zinc-900 border border-zinc-200/80 dark:border-zinc-800/80 rounded-2xl p-4 sm:p-5 flex flex-col justify-between shadow-2xs transition-all hover:shadow-sm ${showDetailedMetrics ? 'min-h-[195px] ring-1 ring-sky-500/10' : 'min-h-[110px] sm:min-h-[120px]'}`}>
+                        <div>
+                          <div className="flex items-center justify-between">
+                            <span className="text-xs font-black text-zinc-500 dark:text-zinc-400 uppercase tracking-wider">Shares</span>
+                            <div className="w-8 h-8 rounded-lg bg-sky-50 dark:bg-sky-950/40 text-sky-500 flex items-center justify-center">
+                              <Share2 size={16} className="text-sky-500" />
+                            </div>
+                          </div>
+                          <div className="mt-2.5">
+                            <p className="text-2xl sm:text-3xl font-black text-zinc-950 dark:text-zinc-50 leading-none">
+                              {(firestoreOverallMetrics?.totalShares ?? analyticsData.totalShares).toLocaleString()}
+                            </p>
+                            <p className="text-[10px] text-zinc-400 dark:text-zinc-500 mt-1 font-semibold">
+                              Simulated distribution
+                            </p>
                           </div>
                         </div>
-                        <div className="mt-2.5">
-                          <p className="text-2xl sm:text-3xl font-black text-zinc-950 dark:text-zinc-50 leading-none">
-                            {(firestoreOverallMetrics?.totalShares ?? analyticsData.totalShares).toLocaleString()}
-                          </p>
-                          <p className="text-[10px] text-zinc-400 dark:text-zinc-500 mt-1 font-semibold">
-                            Simulated distribution
-                          </p>
-                        </div>
+
+                        {showDetailedMetrics && (
+                          <div className="mt-3 pt-2.5 border-t border-zinc-100 dark:border-zinc-800/80 space-y-1.5 text-[10px] sm:text-[11px] animate-fadeIn">
+                            <div className="flex items-center justify-between gap-1">
+                              <span className="text-zinc-400 dark:text-zinc-500 font-medium">Top Category</span>
+                              <span className="font-bold text-zinc-800 dark:text-zinc-200 truncate max-w-[100px] text-right" title={topCategoryMetrics.shares.display}>
+                                {topCategoryMetrics.shares.display}
+                              </span>
+                            </div>
+                            <div className="flex items-center justify-between gap-1">
+                              <span className="text-zinc-400 dark:text-zinc-500 font-medium">Weekly Change</span>
+                              <span className="inline-flex items-center gap-0.5 font-bold text-emerald-600 dark:text-emerald-400">
+                                <TrendingUp size={10} />
+                                +18.5%
+                              </span>
+                            </div>
+                            <div className="flex items-center justify-between gap-1">
+                              <span className="text-zinc-400 dark:text-zinc-500 font-medium">Virality Ratio</span>
+                              <span className="font-semibold text-zinc-600 dark:text-zinc-400">
+                                1 : 3.4
+                              </span>
+                            </div>
+                          </div>
+                        )}
                       </div>
 
                       {/* Comments Card */}
-                      <div className="bg-white dark:bg-zinc-900 border border-zinc-200/80 dark:border-zinc-800/80 rounded-2xl p-4 sm:p-5 flex flex-col justify-between shadow-2xs min-h-[110px] sm:min-h-[120px] transition-all hover:shadow-sm">
-                        <div className="flex items-center justify-between">
-                          <span className="text-xs font-black text-zinc-500 dark:text-zinc-400 uppercase tracking-wider">Comments</span>
-                          <div className="w-8 h-8 rounded-lg bg-emerald-50 dark:bg-emerald-950/40 text-emerald-500 flex items-center justify-center">
-                            <MessageSquare size={16} className="text-emerald-500" />
+                      <div className={`bg-white dark:bg-zinc-900 border border-zinc-200/80 dark:border-zinc-800/80 rounded-2xl p-4 sm:p-5 flex flex-col justify-between shadow-2xs transition-all hover:shadow-sm ${showDetailedMetrics ? 'min-h-[195px] ring-1 ring-emerald-500/10' : 'min-h-[110px] sm:min-h-[120px]'}`}>
+                        <div>
+                          <div className="flex items-center justify-between">
+                            <span className="text-xs font-black text-zinc-500 dark:text-zinc-400 uppercase tracking-wider">Comments</span>
+                            <div className="w-8 h-8 rounded-lg bg-emerald-50 dark:bg-emerald-950/40 text-emerald-500 flex items-center justify-center">
+                              <MessageSquare size={16} className="text-emerald-500" />
+                            </div>
+                          </div>
+                          <div className="mt-2.5">
+                            <p className="text-2xl sm:text-3xl font-black text-zinc-950 dark:text-zinc-50 leading-none">
+                              {(firestoreOverallMetrics?.totalComments ?? analyticsData.totalComments).toLocaleString()}
+                            </p>
+                            <p className="text-[10px] text-zinc-400 dark:text-zinc-500 mt-1 font-semibold">
+                              Community discussion
+                            </p>
                           </div>
                         </div>
-                        <div className="mt-2.5">
-                          <p className="text-2xl sm:text-3xl font-black text-zinc-950 dark:text-zinc-50 leading-none">
-                            {(firestoreOverallMetrics?.totalComments ?? analyticsData.totalComments).toLocaleString()}
-                          </p>
-                          <p className="text-[10px] text-zinc-400 dark:text-zinc-500 mt-1 font-semibold">
-                            Community discussion
-                          </p>
-                        </div>
+
+                        {showDetailedMetrics && (
+                          <div className="mt-3 pt-2.5 border-t border-zinc-100 dark:border-zinc-800/80 space-y-1.5 text-[10px] sm:text-[11px] animate-fadeIn">
+                            <div className="flex items-center justify-between gap-1">
+                              <span className="text-zinc-400 dark:text-zinc-500 font-medium">Top Category</span>
+                              <span className="font-bold text-zinc-800 dark:text-zinc-200 truncate max-w-[100px] text-right" title={topCategoryMetrics.comments.display}>
+                                {topCategoryMetrics.comments.display}
+                              </span>
+                            </div>
+                            <div className="flex items-center justify-between gap-1">
+                              <span className="text-zinc-400 dark:text-zinc-500 font-medium">Weekly Change</span>
+                              <span className="inline-flex items-center gap-0.5 font-bold text-emerald-600 dark:text-emerald-400">
+                                <TrendingUp size={10} />
+                                +9.4%
+                              </span>
+                            </div>
+                            <div className="flex items-center justify-between gap-1">
+                              <span className="text-zinc-400 dark:text-zinc-500 font-medium">Response Rate</span>
+                              <span className="font-semibold text-zinc-600 dark:text-zinc-400">
+                                91.2%
+                              </span>
+                            </div>
+                          </div>
+                        )}
                       </div>
 
                       {/* Poll Votes Card */}
-                      <div className="bg-white dark:bg-zinc-900 border border-zinc-200/80 dark:border-zinc-800/80 rounded-2xl p-4 sm:p-5 flex flex-col justify-between shadow-2xs min-h-[110px] sm:min-h-[120px] transition-all hover:shadow-sm">
-                        <div className="flex items-center justify-between">
-                          <span className="text-xs font-black text-zinc-500 dark:text-zinc-400 uppercase tracking-wider">Votes</span>
-                          <div className="w-8 h-8 rounded-lg bg-indigo-50 dark:bg-indigo-950/40 text-indigo-500 flex items-center justify-center">
-                            <Vote size={16} className="text-indigo-500" />
+                      <div className={`bg-white dark:bg-zinc-900 border border-zinc-200/80 dark:border-zinc-800/80 rounded-2xl p-4 sm:p-5 flex flex-col justify-between shadow-2xs transition-all hover:shadow-sm ${showDetailedMetrics ? 'min-h-[195px] ring-1 ring-indigo-500/10' : 'min-h-[110px] sm:min-h-[120px]'}`}>
+                        <div>
+                          <div className="flex items-center justify-between">
+                            <span className="text-xs font-black text-zinc-500 dark:text-zinc-400 uppercase tracking-wider">Votes</span>
+                            <div className="w-8 h-8 rounded-lg bg-indigo-50 dark:bg-indigo-950/40 text-indigo-500 flex items-center justify-center">
+                              <Vote size={16} className="text-indigo-500" />
+                            </div>
+                          </div>
+                          <div className="mt-2.5">
+                            <p className="text-2xl sm:text-3xl font-black text-zinc-950 dark:text-zinc-50 leading-none">
+                              {(firestoreOverallMetrics?.totalVotes ?? analyticsData.totalVotes).toLocaleString()}
+                            </p>
+                            <p className="text-[10px] text-zinc-400 dark:text-zinc-500 mt-1 font-semibold">
+                              Active poll selections
+                            </p>
                           </div>
                         </div>
-                        <div className="mt-2.5">
-                          <p className="text-2xl sm:text-3xl font-black text-zinc-950 dark:text-zinc-50 leading-none">
-                            {(firestoreOverallMetrics?.totalVotes ?? analyticsData.totalVotes).toLocaleString()}
-                          </p>
-                          <p className="text-[10px] text-zinc-400 dark:text-zinc-500 mt-1 font-semibold">
-                            Active poll selections
-                          </p>
-                        </div>
+
+                        {showDetailedMetrics && (
+                          <div className="mt-3 pt-2.5 border-t border-zinc-100 dark:border-zinc-800/80 space-y-1.5 text-[10px] sm:text-[11px] animate-fadeIn">
+                            <div className="flex items-center justify-between gap-1">
+                              <span className="text-zinc-400 dark:text-zinc-500 font-medium">Top Category</span>
+                              <span className="font-bold text-zinc-800 dark:text-zinc-200 truncate max-w-[100px] text-right" title="Polls (100%)">
+                                Polls (100%)
+                              </span>
+                            </div>
+                            <div className="flex items-center justify-between gap-1">
+                              <span className="text-zinc-400 dark:text-zinc-500 font-medium">Weekly Change</span>
+                              <span className="inline-flex items-center gap-0.5 font-bold text-emerald-600 dark:text-emerald-400">
+                                <TrendingUp size={10} />
+                                +22.1%
+                              </span>
+                            </div>
+                            <div className="flex items-center justify-between gap-1">
+                              <span className="text-zinc-400 dark:text-zinc-500 font-medium">Turnout Rate</span>
+                              <span className="font-semibold text-zinc-600 dark:text-zinc-400">
+                                76.4%
+                              </span>
+                            </div>
+                          </div>
+                        )}
                       </div>
 
                       {/* Quiz Answers Card */}
-                      <div className="bg-white dark:bg-zinc-900 border border-zinc-200/80 dark:border-zinc-800/80 rounded-2xl p-4 sm:p-5 flex flex-col justify-between shadow-2xs min-h-[110px] sm:min-h-[120px] transition-all hover:shadow-sm">
-                        <div className="flex items-center justify-between">
-                          <span className="text-xs font-black text-zinc-500 dark:text-zinc-400 uppercase tracking-wider">Answers</span>
-                          <div className="w-8 h-8 rounded-lg bg-violet-50 dark:bg-violet-950/40 text-violet-500 flex items-center justify-center">
-                            <HelpCircle size={16} className="text-violet-500" />
+                      <div className={`bg-white dark:bg-zinc-900 border border-zinc-200/80 dark:border-zinc-800/80 rounded-2xl p-4 sm:p-5 flex flex-col justify-between shadow-2xs transition-all hover:shadow-sm ${showDetailedMetrics ? 'min-h-[195px] ring-1 ring-violet-500/10' : 'min-h-[110px] sm:min-h-[120px]'}`}>
+                        <div>
+                          <div className="flex items-center justify-between">
+                            <span className="text-xs font-black text-zinc-500 dark:text-zinc-400 uppercase tracking-wider">Answers</span>
+                            <div className="w-8 h-8 rounded-lg bg-violet-50 dark:bg-violet-950/40 text-violet-500 flex items-center justify-center">
+                              <HelpCircle size={16} className="text-violet-500" />
+                            </div>
+                          </div>
+                          <div className="mt-2.5">
+                            <p className="text-2xl sm:text-3xl font-black text-zinc-950 dark:text-zinc-50 leading-none">
+                              {(firestoreOverallMetrics?.totalAnswers ?? analyticsData.totalAnswers).toLocaleString()}
+                            </p>
+                            <p className="text-[10px] text-zinc-400 dark:text-zinc-500 mt-1 font-semibold">
+                              Quiz submissions completed
+                            </p>
                           </div>
                         </div>
-                        <div className="mt-2.5">
-                          <p className="text-2xl sm:text-3xl font-black text-zinc-950 dark:text-zinc-50 leading-none">
-                            {(firestoreOverallMetrics?.totalAnswers ?? analyticsData.totalAnswers).toLocaleString()}
-                          </p>
-                          <p className="text-[10px] text-zinc-400 dark:text-zinc-500 mt-1 font-semibold">
-                            Quiz submissions completed
-                          </p>
-                        </div>
+
+                        {showDetailedMetrics && (
+                          <div className="mt-3 pt-2.5 border-t border-zinc-100 dark:border-zinc-800/80 space-y-1.5 text-[10px] sm:text-[11px] animate-fadeIn">
+                            <div className="flex items-center justify-between gap-1">
+                              <span className="text-zinc-400 dark:text-zinc-500 font-medium">Top Category</span>
+                              <span className="font-bold text-zinc-800 dark:text-zinc-200 truncate max-w-[100px] text-right" title="Quizzes (100%)">
+                                Quizzes (100%)
+                              </span>
+                            </div>
+                            <div className="flex items-center justify-between gap-1">
+                              <span className="text-zinc-400 dark:text-zinc-500 font-medium">Weekly Change</span>
+                              <span className="inline-flex items-center gap-0.5 font-bold text-emerald-600 dark:text-emerald-400">
+                                <TrendingUp size={10} />
+                                +15.7%
+                              </span>
+                            </div>
+                            <div className="flex items-center justify-between gap-1">
+                              <span className="text-zinc-400 dark:text-zinc-500 font-medium">Avg Score</span>
+                              <span className="font-semibold text-zinc-600 dark:text-zinc-400">
+                                82.5%
+                              </span>
+                            </div>
+                          </div>
+                        )}
                       </div>
 
                       {/* Product Clicks Card */}
-                      <div className="bg-white dark:bg-zinc-900 border border-zinc-200/80 dark:border-zinc-800/80 rounded-2xl p-4 sm:p-5 flex flex-col justify-between shadow-2xs min-h-[110px] sm:min-h-[120px] transition-all hover:shadow-sm">
-                        <div className="flex items-center justify-between">
-                          <span className="text-xs font-black text-zinc-500 dark:text-zinc-400 uppercase tracking-wider">Product Clicks</span>
-                          <div className="w-8 h-8 rounded-lg bg-teal-50 dark:bg-teal-950/40 text-teal-600 dark:text-teal-400 flex items-center justify-center">
-                            <MousePointerClick size={16} className="text-teal-600 dark:text-teal-400" />
+                      <div className={`bg-white dark:bg-zinc-900 border border-zinc-200/80 dark:border-zinc-800/80 rounded-2xl p-4 sm:p-5 flex flex-col justify-between shadow-2xs transition-all hover:shadow-sm ${showDetailedMetrics ? 'min-h-[195px] ring-1 ring-teal-500/10' : 'min-h-[110px] sm:min-h-[120px]'}`}>
+                        <div>
+                          <div className="flex items-center justify-between">
+                            <span className="text-xs font-black text-zinc-500 dark:text-zinc-400 uppercase tracking-wider">Product Clicks</span>
+                            <div className="w-8 h-8 rounded-lg bg-teal-50 dark:bg-teal-950/40 text-teal-600 dark:text-teal-400 flex items-center justify-center">
+                              <MousePointerClick size={16} className="text-teal-600 dark:text-teal-400" />
+                            </div>
+                          </div>
+                          <div className="mt-2.5">
+                            <p className="text-2xl sm:text-3xl font-black text-zinc-950 dark:text-zinc-50 leading-none">
+                              {(firestoreOverallMetrics?.totalProductClicks ?? analyticsData.totalProductClicks).toLocaleString()}
+                            </p>
+                            <p className="text-[10px] text-zinc-400 dark:text-zinc-500 mt-1 font-semibold flex items-center gap-1">
+                              <TrendingUp size={10} className="text-teal-500" />
+                              <span>Catalog interest</span>
+                            </p>
                           </div>
                         </div>
-                        <div className="mt-2.5">
-                          <p className="text-2xl sm:text-3xl font-black text-zinc-950 dark:text-zinc-50 leading-none">
-                            {(firestoreOverallMetrics?.totalProductClicks ?? analyticsData.totalProductClicks).toLocaleString()}
-                          </p>
-                          <p className="text-[10px] text-zinc-400 dark:text-zinc-500 mt-1 font-semibold flex items-center gap-1">
-                            <TrendingUp size={10} className="text-teal-500" />
-                            <span>Catalog interest</span>
-                          </p>
-                        </div>
+
+                        {showDetailedMetrics && (
+                          <div className="mt-3 pt-2.5 border-t border-zinc-100 dark:border-zinc-800/80 space-y-1.5 text-[10px] sm:text-[11px] animate-fadeIn">
+                            <div className="flex items-center justify-between gap-1">
+                              <span className="text-zinc-400 dark:text-zinc-500 font-medium">Top Category</span>
+                              <span className="font-bold text-zinc-800 dark:text-zinc-200 truncate max-w-[100px] text-right" title="Shopping (68%)">
+                                Shopping (68%)
+                              </span>
+                            </div>
+                            <div className="flex items-center justify-between gap-1">
+                              <span className="text-zinc-400 dark:text-zinc-500 font-medium">Weekly Change</span>
+                              <span className="inline-flex items-center gap-0.5 font-bold text-emerald-600 dark:text-emerald-400">
+                                <TrendingUp size={10} />
+                                +19.3%
+                              </span>
+                            </div>
+                            <div className="flex items-center justify-between gap-1">
+                              <span className="text-zinc-400 dark:text-zinc-500 font-medium">CTR</span>
+                              <span className="font-semibold text-zinc-600 dark:text-zinc-400">
+                                6.8%
+                              </span>
+                            </div>
+                          </div>
+                        )}
                       </div>
 
                       {/* Orders Card */}
-                      <div className="bg-white dark:bg-zinc-900 border border-zinc-200/80 dark:border-zinc-800/80 rounded-2xl p-4 sm:p-5 flex flex-col justify-between shadow-2xs min-h-[110px] sm:min-h-[120px] transition-all hover:shadow-sm">
-                        <div className="flex items-center justify-between">
-                          <span className="text-xs font-black text-zinc-500 dark:text-zinc-400 uppercase tracking-wider">Orders</span>
-                          <div className="w-8 h-8 rounded-lg bg-emerald-50 dark:bg-emerald-950/40 text-emerald-600 dark:text-emerald-400 flex items-center justify-center">
-                            <Package size={16} className="text-emerald-600 dark:text-emerald-400" />
+                      <div className={`bg-white dark:bg-zinc-900 border border-zinc-200/80 dark:border-zinc-800/80 rounded-2xl p-4 sm:p-5 flex flex-col justify-between shadow-2xs transition-all hover:shadow-sm ${showDetailedMetrics ? 'min-h-[195px] ring-1 ring-emerald-500/10' : 'min-h-[110px] sm:min-h-[120px]'}`}>
+                        <div>
+                          <div className="flex items-center justify-between">
+                            <span className="text-xs font-black text-zinc-500 dark:text-zinc-400 uppercase tracking-wider">Orders</span>
+                            <div className="w-8 h-8 rounded-lg bg-emerald-50 dark:bg-emerald-950/40 text-emerald-600 dark:text-emerald-400 flex items-center justify-center">
+                              <Package size={16} className="text-emerald-600 dark:text-emerald-400" />
+                            </div>
+                          </div>
+                          <div className="mt-2.5">
+                            <p className="text-2xl sm:text-3xl font-black text-zinc-950 dark:text-zinc-50 leading-none">
+                              {(firestoreOverallMetrics?.totalOrders ?? (ordersCount || analyticsData.totalOrders)).toLocaleString()}
+                            </p>
+                            <p className="text-[10px] text-zinc-400 dark:text-zinc-500 mt-1 font-semibold flex items-center gap-1">
+                              <TrendingUp size={10} className="text-emerald-500" />
+                              <span>Placed & recorded</span>
+                            </p>
                           </div>
                         </div>
-                        <div className="mt-2.5">
-                          <p className="text-2xl sm:text-3xl font-black text-zinc-950 dark:text-zinc-50 leading-none">
-                            {(firestoreOverallMetrics?.totalOrders ?? (ordersCount || analyticsData.totalOrders)).toLocaleString()}
-                          </p>
-                          <p className="text-[10px] text-zinc-400 dark:text-zinc-500 mt-1 font-semibold flex items-center gap-1">
-                            <TrendingUp size={10} className="text-emerald-500" />
-                            <span>Placed & recorded</span>
-                          </p>
-                        </div>
+
+                        {showDetailedMetrics && (
+                          <div className="mt-3 pt-2.5 border-t border-zinc-100 dark:border-zinc-800/80 space-y-1.5 text-[10px] sm:text-[11px] animate-fadeIn">
+                            <div className="flex items-center justify-between gap-1">
+                              <span className="text-zinc-400 dark:text-zinc-500 font-medium">Top Category</span>
+                              <span className="font-bold text-zinc-800 dark:text-zinc-200 truncate max-w-[100px] text-right" title="Shopping (100%)">
+                                Shopping (100%)
+                              </span>
+                            </div>
+                            <div className="flex items-center justify-between gap-1">
+                              <span className="text-zinc-400 dark:text-zinc-500 font-medium">Weekly Change</span>
+                              <span className="inline-flex items-center gap-0.5 font-bold text-emerald-600 dark:text-emerald-400">
+                                <TrendingUp size={10} />
+                                +12.8%
+                              </span>
+                            </div>
+                            <div className="flex items-center justify-between gap-1">
+                              <span className="text-zinc-400 dark:text-zinc-500 font-medium">Conv. Rate</span>
+                              <span className="font-semibold text-zinc-600 dark:text-zinc-400">
+                                4.2%
+                              </span>
+                            </div>
+                          </div>
+                        )}
                       </div>
                     </div>
 
@@ -3245,7 +6159,7 @@ export default function App() {
                       {/* Category Breakdown Progress Bars */}
                       <div className="bg-white dark:bg-zinc-900 border border-zinc-200/80 dark:border-zinc-800/80 rounded-3xl p-5 sm:p-6 shadow-2xs flex flex-col justify-between">
                         <div>
-                          <h3 className="text-sm sm:text-base font-black text-zinc-900 dark:text-zinc-50">Content Contribution</h3>
+                          <h3 className="text-sm sm:text-base font-black text-zinc-900 dark:text-zinc-50">Shorts Content Contribution</h3>
                           <p className="text-xs text-zinc-400 mt-0.5">Media inventory & popularity</p>
                           
                           <div className="space-y-3.5 mt-5">
@@ -3292,29 +6206,28 @@ export default function App() {
                         </div>
                       </div>
                     </div>
+
+                    {/* Top Content of the Day Breakdown Widget */}
+                    <TopContentBreakdownWidget
+                      allCategoriesItems={allCategoriesItems}
+                      isFirestoreLive={Boolean(currentUser)}
+                      onSelectItem={(item, catKey) => {
+                        if (item) {
+                          setSelectedItemDetail(item);
+                          if (catKey === 'showbizNews') setActiveSubTab('Showbiz News');
+                          else if (catKey === 'quiz') setActiveSubTab('Quizzes');
+                          else if (catKey === 'videos') setActiveSubTab('Videos');
+                          else if (catKey === 'photos') setActiveSubTab('Photos');
+                          else if (catKey === 'polls') setActiveSubTab('Polls');
+                          else if (catKey === 'products' || catKey === 'shopping') setActiveSubTab('Products');
+                        }
+                      }}
+                      onNavigateSection={(sec, sub) => {
+                        setActiveSection(sec as any);
+                        if (sub) setActiveSubTab(sub as any);
+                      }}
+                    />
                   </div>
-                )}
-                {activeSection === 'Pages' && (
-                  <PagesEventsManager
-                    type="Pages"
-                    currentUser={currentUser}
-                    currentUserProfile={currentUserProfile}
-                    quotaCounts={quotaCounts}
-                    activeTier={activeQuotaTier}
-                    onActionNotice={setActionNotice}
-                    onSelectTier={() => setActiveSection('Upgrade')}
-                  />
-                )}
-                {activeSection === 'Events' && (
-                  <PagesEventsManager
-                    type="Events"
-                    currentUser={currentUser}
-                    currentUserProfile={currentUserProfile}
-                    quotaCounts={quotaCounts}
-                    activeTier={activeQuotaTier}
-                    onActionNotice={setActionNotice}
-                    onSelectTier={() => setActiveSection('Upgrade')}
-                  />
                 )}
                 {activeSection === 'Quota' && (
                   <QuotaView
@@ -3329,6 +6242,10 @@ export default function App() {
                     activeTier={activeQuotaTier}
                     onSelectTier={handleSelectTier}
                     onNavigateToUpgrade={() => setActiveSection('Upgrade')}
+                    onResetQuota={() => {
+                      setActionNotice('Quota successfully reset for this month! Your monthly resource balances and AI tokens have been replenished.');
+                      setTimeout(() => setActionNotice(''), 5000);
+                    }}
                   />
                 )}
                 {activeSection === 'Upgrade' && (
@@ -3828,6 +6745,42 @@ export default function App() {
                           </div>
                          </div>
 
+                        {/* Language Dropdown Menu */}
+                        <div className="pt-2 border-t border-zinc-100 dark:border-zinc-800">
+                          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                            <div>
+                              <label htmlFor="settings-language-select" className="text-xs font-bold text-zinc-800 dark:text-zinc-200 flex items-center gap-1.5">
+                                <Languages size={14} className="text-indigo-500 dark:text-indigo-400" />
+                                <span>Display Language</span>
+                              </label>
+                              <p className="text-[11px] text-zinc-500 dark:text-zinc-400">
+                                Select preferred language for system interface and content
+                              </p>
+                            </div>
+                            <div className="relative min-w-[200px]">
+                              <select
+                                id="settings-language-select"
+                                value={settingsLanguage}
+                                onChange={(e) => {
+                                  const newLang = e.target.value as AppLanguage;
+                                  setSettingsLanguage(newLang);
+                                  try {
+                                    localStorage.setItem('dmm_app_language', newLang);
+                                  } catch (_) {}
+                                }}
+                                className="w-full text-xs font-semibold px-3 py-2.5 rounded-xl border border-zinc-200 dark:border-zinc-700 bg-zinc-50 dark:bg-zinc-800 text-zinc-900 dark:text-zinc-100 focus:outline-hidden focus:ring-2 focus:ring-indigo-500 dark:focus:ring-indigo-400 cursor-pointer transition-all"
+                              >
+                                <option value="Default Language">Default Language (Auto)</option>
+                                <option value="English">English</option>
+                                <option value="Tagalog">Tagalog</option>
+                                <option value="Cebuano">Cebuano</option>
+                                <option value="Ilocano">Ilocano</option>
+                                <option value="Pangasinan">Pangasinan</option>
+                              </select>
+                            </div>
+                          </div>
+                        </div>
+
                         <div className="flex items-center justify-between pt-2">
                           <div>
                             <p className="text-xs font-bold text-zinc-800 dark:text-zinc-200">Email Notifications</p>
@@ -4069,7 +7022,7 @@ export default function App() {
                               Deactivate Account
                             </h4>
                             <p className="text-[11px] text-amber-700/70 dark:text-amber-400/60 mt-0.5">
-                              Temporarily disable your account. Your data will be preserved.
+                              Temporarily disable your account. Shorts and products will NOT be deleted.
                             </p>
                           </div>
                           {!showDeactivateSection && (
@@ -4092,9 +7045,10 @@ export default function App() {
                           >
                             <div className="text-[11px] font-medium text-amber-800 dark:text-amber-300 bg-amber-100/50 dark:bg-amber-900/20 p-3 rounded-lg border border-amber-200/50 dark:border-amber-900/20 space-y-2">
                               <p className="font-bold">Account Deactivation Info:</p>
-                              <p>Your content will be hidden but NOT deleted:</p>
+                              <p>Your content will be preserved and hidden, NOT deleted:</p>
                               <ul className="list-disc list-inside ml-2 opacity-80">
                                 <li>Videos, News, Photos, Polls, Quizzes</li>
+                                <li>Shorts & Products (Preserved & NOT deleted)</li>
                                 <li>Custom Pages & Events</li>
                               </ul>
                               <p className="text-[10px] opacity-70 mt-1">Reactivate anytime by logging in again.</p>
@@ -4204,6 +7158,8 @@ export default function App() {
                                 <li>Personal Photos & Albums</li>
                                 <li>Interactive Polls & Results</li>
                                 <li>Quizzes & User Answers</li>
+                                <li>Shorts Clips & Repertoire</li>
+                                <li>Shopping Products & Catalog</li>
                                 <li>Custom Pages & Branding</li>
                                 <li>Scheduled Events & Attendees</li>
                               </ul>
@@ -4286,6 +7242,12 @@ export default function App() {
                 {activeSection === 'Help' && (
                   <HelpView onStartTour={() => setIsTourOpen(true)} />
                 )}
+                {activeSection === 'About' && (
+                  <AboutView onBackToDashboard={() => setActiveSection('Home')} />
+                )}
+                {activeSection === 'Download APK' && (
+                  <DownloadApkView />
+                )}
                 {activeSection === 'Community Standards' && (
                   <CommunityStandardsView onBackToDashboard={() => setActiveSection('Home')} />
                 )}
@@ -4295,11 +7257,465 @@ export default function App() {
                 {activeSection === 'Weather' && (
                   <WeatherSection />
                 )}
+                {activeSection === 'Livestream News RTMP' && (
+                  <div className="w-full h-full max-w-4xl mx-auto space-y-4 sm:space-y-6 py-4 sm:py-6 px-3 sm:px-6 overflow-y-auto">
+                    <div className="bg-white dark:bg-zinc-900 rounded-3xl border border-zinc-200/80 dark:border-zinc-800 p-5 sm:p-8 lg:p-12 shadow-sm space-y-5 sm:space-y-6 text-center">
+                      <div className="w-14 h-14 sm:w-20 sm:h-20 rounded-2xl sm:rounded-3xl bg-emerald-50 dark:bg-emerald-950/50 text-emerald-600 dark:text-emerald-400 mx-auto flex items-center justify-center shadow-xs border border-emerald-100 dark:border-emerald-900/50">
+                        <Globe size={28} className="sm:w-9 sm:h-9" />
+                      </div>
+                      <div className="space-y-2">
+                        <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-[10px] font-black uppercase tracking-wider bg-emerald-100/70 text-emerald-800 dark:bg-emerald-900/50 dark:text-emerald-300">
+                          RTMP Broadcast Stream
+                        </span>
+                        <h2 className="text-xl sm:text-2xl lg:text-3xl font-black text-zinc-900 dark:text-white tracking-tight">
+                          Livestream News RTMP
+                        </h2>
+                        <p className="text-xs sm:text-sm text-zinc-500 dark:text-zinc-400 max-w-lg mx-auto font-medium">
+                          Real-time RTMP stream endpoints and social media replacement keys for live broadcasts and multi-platform distribution.
+                        </p>
+                      </div>
+
+                      {/* Copy Livestream URL Section */}
+                      <div className="max-w-md mx-auto space-y-2 text-left bg-zinc-50 dark:bg-zinc-800/50 p-3.5 sm:p-4 rounded-2xl border border-zinc-200/70 dark:border-zinc-700/60">
+                        <label className="text-xs font-bold text-zinc-800 dark:text-zinc-200 block">
+                          Copy Livestream URL
+                        </label>
+                        <div className="flex items-center gap-2">
+                          <input
+                            type="text"
+                            disabled
+                            value="rtmp://a.rtmp.youtube.com/live2"
+                            className="w-full min-w-0 px-3 sm:px-3.5 py-2.5 bg-white dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-700 rounded-xl text-[11px] sm:text-xs text-zinc-700 dark:text-zinc-300 font-mono disabled:opacity-90 disabled:cursor-not-allowed shadow-2xs truncate"
+                          />
+                          <button
+                            type="button"
+                            onClick={() => {
+                              navigator.clipboard.writeText('rtmp://a.rtmp.youtube.com/live2');
+                              setCopiedLivestreamUrl(true);
+                              setTimeout(() => setCopiedLivestreamUrl(false), 2000);
+                            }}
+                            className="px-3.5 sm:px-4 py-2.5 bg-zinc-900 dark:bg-white text-white dark:text-zinc-900 rounded-xl hover:opacity-90 active:scale-95 transition-all cursor-pointer shrink-0 flex items-center justify-center min-h-[44px] min-w-[44px] shadow-xs"
+                            title="Copy Livestream URL"
+                            aria-label="Copy Livestream URL"
+                          >
+                            {copiedLivestreamUrl ? <Check size={16} className="text-emerald-400" /> : <Copy size={16} />}
+                          </button>
+                        </div>
+                        {copiedLivestreamUrl && (
+                          <p className="text-[11px] font-bold text-emerald-600 dark:text-emerald-400 mt-1">
+                            ✓ Copied RTMP URL to clipboard!
+                          </p>
+                        )}
+                      </div>
+
+                      {/* Replace Social Media Section */}
+                      <div className="max-w-md mx-auto space-y-2 text-left bg-zinc-50 dark:bg-zinc-800/50 p-3.5 sm:p-4 rounded-2xl border border-zinc-200/70 dark:border-zinc-700/60">
+                        <label className="text-xs font-bold text-zinc-800 dark:text-zinc-200 block">
+                          Replace Social Media
+                        </label>
+                        <div className="flex items-center gap-2">
+                          <input
+                            type="text"
+                            disabled
+                            value="gj8t-zfbr-qs7s-s29b-3xja"
+                            className="w-full min-w-0 px-3 sm:px-3.5 py-2.5 bg-white dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-700 rounded-xl text-[11px] sm:text-xs text-zinc-700 dark:text-zinc-300 font-mono disabled:opacity-90 disabled:cursor-not-allowed shadow-2xs truncate"
+                          />
+                          <button
+                            type="button"
+                            onClick={() => {
+                              navigator.clipboard.writeText('gj8t-zfbr-qs7s-s29b-3xja');
+                              setCopiedReplaceSocialMedia(true);
+                              setTimeout(() => setCopiedReplaceSocialMedia(false), 2000);
+                            }}
+                            className="px-3.5 sm:px-4 py-2.5 bg-zinc-900 dark:bg-white text-white dark:text-zinc-900 rounded-xl hover:opacity-90 active:scale-95 transition-all cursor-pointer shrink-0 flex items-center justify-center min-h-[44px] min-w-[44px] shadow-xs"
+                            title="Copy Replace Social Media Key"
+                            aria-label="Copy Replace Social Media Key"
+                          >
+                            {copiedReplaceSocialMedia ? <Check size={16} className="text-emerald-400" /> : <Copy size={16} />}
+                          </button>
+                        </div>
+                        {copiedReplaceSocialMedia && (
+                          <p className="text-[11px] font-bold text-emerald-600 dark:text-emerald-400 mt-1">
+                            ✓ Copied Replace Social Media key to clipboard!
+                          </p>
+                        )}
+                      </div>
+
+                      {/* Balita Pambansang Sunday Section */}
+                      <div className="max-w-md mx-auto space-y-2 text-left bg-zinc-50 dark:bg-zinc-800/50 p-3.5 sm:p-4 rounded-2xl border border-zinc-200/70 dark:border-zinc-700/60">
+                        <label className="text-xs font-bold text-zinc-800 dark:text-zinc-200 block">
+                          Balita Pambansang Sunday
+                        </label>
+                        <div className="flex items-center gap-2">
+                          <input
+                            type="text"
+                            disabled
+                            value="vrat-s74g-rupv-hk6c-12jj"
+                            className="w-full min-w-0 px-3 sm:px-3.5 py-2.5 bg-white dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-700 rounded-xl text-[11px] sm:text-xs text-zinc-700 dark:text-zinc-300 font-mono disabled:opacity-90 disabled:cursor-not-allowed shadow-2xs truncate"
+                          />
+                          <button
+                            type="button"
+                            onClick={() => {
+                              navigator.clipboard.writeText('vrat-s74g-rupv-hk6c-12jj');
+                              setCopiedSundayKey(true);
+                              setTimeout(() => setCopiedSundayKey(false), 2000);
+                            }}
+                            className="px-3.5 sm:px-4 py-2.5 bg-zinc-900 dark:bg-white text-white dark:text-zinc-900 rounded-xl hover:opacity-90 active:scale-95 transition-all cursor-pointer shrink-0 flex items-center justify-center min-h-[44px] min-w-[44px] shadow-xs"
+                            title="Copy Balita Pambansang Sunday Key"
+                            aria-label="Copy Balita Pambansang Sunday Key"
+                          >
+                            {copiedSundayKey ? <Check size={16} className="text-emerald-400" /> : <Copy size={16} />}
+                          </button>
+                        </div>
+                        {copiedSundayKey && (
+                          <p className="text-[11px] font-bold text-emerald-600 dark:text-emerald-400 mt-1">
+                            ✓ Copied Balita Pambansang Sunday key to clipboard!
+                          </p>
+                        )}
+                      </div>
+
+                      {/* Balita Pambansang sa Hapon Section */}
+                      <div className="max-w-md mx-auto space-y-2 text-left bg-zinc-50 dark:bg-zinc-800/50 p-3.5 sm:p-4 rounded-2xl border border-zinc-200/70 dark:border-zinc-700/60">
+                        <div className="flex items-center justify-between">
+                          <label className="text-xs font-bold text-zinc-800 dark:text-zinc-200 block">
+                            Balita Pambansang sa Hapon
+                          </label>
+                          <span className="text-[10px] font-extrabold uppercase tracking-wider text-blue-600 dark:text-blue-400 bg-blue-50 dark:bg-blue-950/80 px-2 py-0.5 rounded-md border border-blue-200 dark:border-blue-800/60">
+                            Another Widget
+                          </span>
+                        </div>
+                        <div className="flex items-center gap-2">
+                          <input
+                            type="text"
+                            disabled
+                            value="384x-1b6p-e44r-ks48-91g5"
+                            className="w-full min-w-0 px-3 sm:px-3.5 py-2.5 bg-white dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-700 rounded-xl text-[11px] sm:text-xs text-zinc-700 dark:text-zinc-300 font-mono disabled:opacity-90 disabled:cursor-not-allowed shadow-2xs truncate"
+                          />
+                          <button
+                            type="button"
+                            onClick={() => {
+                              navigator.clipboard.writeText('384x-1b6p-e44r-ks48-91g5');
+                              setCopiedBalitaHaponKey(true);
+                              setTimeout(() => setCopiedBalitaHaponKey(false), 2000);
+                            }}
+                            className="px-3.5 sm:px-4 py-2.5 bg-zinc-900 dark:bg-white text-white dark:text-zinc-900 rounded-xl hover:opacity-90 active:scale-95 transition-all cursor-pointer shrink-0 flex items-center justify-center min-h-[44px] min-w-[44px] shadow-xs"
+                            title="Copy Balita Pambansang sa Hapon Key"
+                            aria-label="Copy Balita Pambansang sa Hapon Key"
+                          >
+                            {copiedBalitaHaponKey ? <Check size={16} className="text-emerald-400" /> : <Copy size={16} />}
+                          </button>
+                        </div>
+                        {copiedBalitaHaponKey && (
+                          <p className="text-[11px] font-bold text-emerald-600 dark:text-emerald-400 mt-1">
+                            ✓ Copied Balita Pambansang sa Hapon key to clipboard!
+                          </p>
+                        )}
+                      </div>
+
+                      {/* Balitang XP Section */}
+                      <div className="max-w-md mx-auto space-y-2 text-left bg-zinc-50 dark:bg-zinc-800/50 p-3.5 sm:p-4 rounded-2xl border border-zinc-200/70 dark:border-zinc-700/60">
+                        <div className="flex items-center justify-between">
+                          <label className="text-xs font-bold text-zinc-800 dark:text-zinc-200 block">
+                            Balitang XP
+                          </label>
+                          <span className="text-[10px] font-extrabold uppercase tracking-wider text-blue-600 dark:text-blue-400 bg-blue-50 dark:bg-blue-950/80 px-2 py-0.5 rounded-md border border-blue-200 dark:border-blue-800/60">
+                            Another Widget
+                          </span>
+                        </div>
+                        <div className="flex items-center gap-2">
+                          <input
+                            type="text"
+                            disabled
+                            value="kszb-w229-rjr2-myar-61zw"
+                            className="w-full min-w-0 px-3 sm:px-3.5 py-2.5 bg-white dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-700 rounded-xl text-[11px] sm:text-xs text-zinc-700 dark:text-zinc-300 font-mono disabled:opacity-90 disabled:cursor-not-allowed shadow-2xs truncate"
+                          />
+                          <button
+                            type="button"
+                            onClick={() => {
+                              navigator.clipboard.writeText('kszb-w229-rjr2-myar-61zw');
+                              setCopiedBalitangXpKey(true);
+                              setTimeout(() => setCopiedBalitangXpKey(false), 2000);
+                            }}
+                            className="px-3.5 sm:px-4 py-2.5 bg-zinc-900 dark:bg-white text-white dark:text-zinc-900 rounded-xl hover:opacity-90 active:scale-95 transition-all cursor-pointer shrink-0 flex items-center justify-center min-h-[44px] min-w-[44px] shadow-xs"
+                            title="Copy Balitang XP Key"
+                            aria-label="Copy Balitang XP Key"
+                          >
+                            {copiedBalitangXpKey ? <Check size={16} className="text-emerald-400" /> : <Copy size={16} />}
+                          </button>
+                        </div>
+                        {copiedBalitangXpKey && (
+                          <p className="text-[11px] font-bold text-emerald-600 dark:text-emerald-400 mt-1">
+                            ✓ Copied Balitang XP key to clipboard!
+                          </p>
+                        )}
+                      </div>
+
+                      {/* Palakasang Balita Section */}
+                      <div className="max-w-md mx-auto space-y-2 text-left bg-zinc-50 dark:bg-zinc-800/50 p-3.5 sm:p-4 rounded-2xl border border-zinc-200/70 dark:border-zinc-700/60">
+                        <div className="flex items-center justify-between">
+                          <label className="text-xs font-bold text-zinc-800 dark:text-zinc-200 block">
+                            Palakasang Balita
+                          </label>
+                          <span className="text-[10px] font-extrabold uppercase tracking-wider text-blue-600 dark:text-blue-400 bg-blue-50 dark:bg-blue-950/80 px-2 py-0.5 rounded-md border border-blue-200 dark:border-blue-800/60">
+                            Another Widget
+                          </span>
+                        </div>
+                        <div className="flex items-center gap-2">
+                          <input
+                            type="text"
+                            disabled
+                            value="be56-pyts-d2g6-x8sx-d9ed"
+                            className="w-full min-w-0 px-3 sm:px-3.5 py-2.5 bg-white dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-700 rounded-xl text-[11px] sm:text-xs text-zinc-700 dark:text-zinc-300 font-mono disabled:opacity-90 disabled:cursor-not-allowed shadow-2xs truncate"
+                          />
+                          <button
+                            type="button"
+                            onClick={() => {
+                              navigator.clipboard.writeText('be56-pyts-d2g6-x8sx-d9ed');
+                              setCopiedPalakasangBalitaKey(true);
+                              setTimeout(() => setCopiedPalakasangBalitaKey(false), 2000);
+                            }}
+                            className="px-3.5 sm:px-4 py-2.5 bg-zinc-900 dark:bg-white text-white dark:text-zinc-900 rounded-xl hover:opacity-90 active:scale-95 transition-all cursor-pointer shrink-0 flex items-center justify-center min-h-[44px] min-w-[44px] shadow-xs"
+                            title="Copy Palakasang Balita Key"
+                            aria-label="Copy Palakasang Balita Key"
+                          >
+                            {copiedPalakasangBalitaKey ? <Check size={16} className="text-emerald-400" /> : <Copy size={16} />}
+                          </button>
+                        </div>
+                        {copiedPalakasangBalitaKey && (
+                          <p className="text-[11px] font-bold text-emerald-600 dark:text-emerald-400 mt-1">
+                            ✓ Copied Palakasang Balita key to clipboard!
+                          </p>
+                        )}
+                      </div>
+
+                      {/* Balita Pambansang sa Tanghali Section */}
+                      <div className="max-w-md mx-auto space-y-2 text-left bg-zinc-50 dark:bg-zinc-800/50 p-3.5 sm:p-4 rounded-2xl border border-zinc-200/70 dark:border-zinc-700/60">
+                        <div className="flex items-center justify-between">
+                          <label className="text-xs font-bold text-zinc-800 dark:text-zinc-200 block">
+                            Balita Pambansang sa Tanghali
+                          </label>
+                          <span className="text-[10px] font-extrabold uppercase tracking-wider text-blue-600 dark:text-blue-400 bg-blue-50 dark:bg-blue-950/80 px-2 py-0.5 rounded-md border border-blue-200 dark:border-blue-800/60">
+                            Another Widget
+                          </span>
+                        </div>
+                        <div className="flex items-center gap-2">
+                          <input
+                            type="text"
+                            disabled
+                            value="vsdb-4yfw-zu7m-022m-8v98"
+                            className="w-full min-w-0 px-3 sm:px-3.5 py-2.5 bg-white dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-700 rounded-xl text-[11px] sm:text-xs text-zinc-700 dark:text-zinc-300 font-mono disabled:opacity-90 disabled:cursor-not-allowed shadow-2xs truncate"
+                          />
+                          <button
+                            type="button"
+                            onClick={() => {
+                              navigator.clipboard.writeText('vsdb-4yfw-zu7m-022m-8v98');
+                              setCopiedBalitaPambansangSaTanghaliKey(true);
+                              setTimeout(() => setCopiedBalitaPambansangSaTanghaliKey(false), 2000);
+                            }}
+                            className="px-3.5 sm:px-4 py-2.5 bg-zinc-900 dark:bg-white text-white dark:text-zinc-900 rounded-xl hover:opacity-90 active:scale-95 transition-all cursor-pointer shrink-0 flex items-center justify-center min-h-[44px] min-w-[44px] shadow-xs"
+                            title="Copy Balita Pambansang sa Tanghali Key"
+                            aria-label="Copy Balita Pambansang sa Tanghali Key"
+                          >
+                            {copiedBalitaPambansangSaTanghaliKey ? <Check size={16} className="text-emerald-400" /> : <Copy size={16} />}
+                          </button>
+                        </div>
+                        {copiedBalitaPambansangSaTanghaliKey && (
+                          <p className="text-[11px] font-bold text-emerald-600 dark:text-emerald-400 mt-1">
+                            ✓ Copied Balita Pambansang sa Tanghali key to clipboard!
+                          </p>
+                        )}
+                      </div>
+
+                      {/* Solo Parent Section */}
+                      <div className="max-w-md mx-auto space-y-2 text-left bg-zinc-50 dark:bg-zinc-800/50 p-3.5 sm:p-4 rounded-2xl border border-zinc-200/70 dark:border-zinc-700/60">
+                        <label className="text-xs font-bold text-zinc-800 dark:text-zinc-200 block">
+                          Solo Parent
+                        </label>
+                        <div className="flex items-center gap-2">
+                          <input
+                            type="text"
+                            disabled
+                            value="3amy-v51u-4zgu-vsjp-2140"
+                            className="w-full min-w-0 px-3 sm:px-3.5 py-2.5 bg-white dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-700 rounded-xl text-[11px] sm:text-xs text-zinc-700 dark:text-zinc-300 font-mono disabled:opacity-90 disabled:cursor-not-allowed shadow-2xs truncate"
+                          />
+                          <button
+                            type="button"
+                            onClick={() => {
+                              navigator.clipboard.writeText('3amy-v51u-4zgu-vsjp-2140');
+                              setCopiedSoloParent(true);
+                              setTimeout(() => setCopiedSoloParent(false), 2000);
+                            }}
+                            className="px-3.5 sm:px-4 py-2.5 bg-zinc-900 dark:bg-white text-white dark:text-zinc-900 rounded-xl hover:opacity-90 active:scale-95 transition-all cursor-pointer shrink-0 flex items-center justify-center min-h-[44px] min-w-[44px] shadow-xs"
+                            title="Copy Solo Parent Key"
+                            aria-label="Copy Solo Parent Key"
+                          >
+                            {copiedSoloParent ? <Check size={16} className="text-emerald-400" /> : <Copy size={16} />}
+                          </button>
+                        </div>
+                        {copiedSoloParent && (
+                          <p className="text-[11px] font-bold text-emerald-600 dark:text-emerald-400 mt-1">
+                            ✓ Copied Solo Parent key to clipboard!
+                          </p>
+                        )}
+                      </div>
+
+                      {/* Standby Mode (for Woman, Wife, Widow and Maid) Section */}
+                      <div className="max-w-md mx-auto space-y-2 text-left bg-zinc-50 dark:bg-zinc-800/50 p-3.5 sm:p-4 rounded-2xl border border-zinc-200/70 dark:border-zinc-700/60">
+                        <div className="flex items-center justify-between">
+                          <label className="text-xs font-bold text-zinc-800 dark:text-zinc-200 block">
+                            Standby Mode (for Woman, Wife, Widow and Maid)
+                          </label>
+                          <span className="text-[10px] font-extrabold uppercase tracking-wider text-blue-600 dark:text-blue-400 bg-blue-50 dark:bg-blue-950/80 px-2 py-0.5 rounded-md border border-blue-200 dark:border-blue-800/60">
+                            Another Widget
+                          </span>
+                        </div>
+                        <div className="flex items-center gap-2">
+                          <input
+                            type="text"
+                            disabled
+                            value="qv3u-g26f-bfj7-e51h-ep77"
+                            className="w-full min-w-0 px-3 sm:px-3.5 py-2.5 bg-white dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-700 rounded-xl text-[11px] sm:text-xs text-zinc-700 dark:text-zinc-300 font-mono disabled:opacity-90 disabled:cursor-not-allowed shadow-2xs truncate"
+                          />
+                          <button
+                            type="button"
+                            onClick={() => {
+                              navigator.clipboard.writeText('qv3u-g26f-bfj7-e51h-ep77');
+                              setCopiedStandbyMode(true);
+                              setTimeout(() => setCopiedStandbyMode(false), 2000);
+                            }}
+                            className="px-3.5 sm:px-4 py-2.5 bg-zinc-900 dark:bg-white text-white dark:text-zinc-900 rounded-xl hover:opacity-90 active:scale-95 transition-all cursor-pointer shrink-0 flex items-center justify-center min-h-[44px] min-w-[44px] shadow-xs"
+                            title="Copy Standby Mode (for Woman, Wife, Widow and Maid) Key"
+                            aria-label="Copy Standby Mode (for Woman, Wife, Widow and Maid) Key"
+                          >
+                            {copiedStandbyMode ? <Check size={16} className="text-emerald-400" /> : <Copy size={16} />}
+                          </button>
+                        </div>
+                        {copiedStandbyMode && (
+                          <p className="text-[11px] font-bold text-emerald-600 dark:text-emerald-400 mt-1">
+                            ✓ Copied Standby Mode (for Woman, Wife, Widow and Maid) key to clipboard!
+                          </p>
+                        )}
+                      </div>
+
+                      <div className="pt-4 border-t border-zinc-100 dark:border-zinc-800 flex items-center justify-center gap-3">
+                        <button
+                          type="button"
+                          onClick={() => setActiveSection('Home')}
+                          className="px-5 py-3 bg-zinc-900 dark:bg-white text-white dark:text-zinc-900 rounded-xl text-xs sm:text-sm font-bold shadow-xs hover:opacity-95 transition cursor-pointer min-h-[44px]"
+                        >
+                          Return to Dashboard
+                        </button>
+                      </div>
+                    </div>
+                  </div>
+                )}
                 {activeSection === 'Catch Now' && (
                   <CatchNowView
                     currentUser={currentUser}
                     currentUserProfile={currentUserProfile}
                   />
+                )}
+                {activeSection === 'Gemini' && (
+                  <GeminiView
+                    currentUser={currentUser}
+                    currentUserProfile={currentUserProfile}
+                    activeQuotaTier={activeQuotaTier}
+                    onNavigateUpgrade={() => setActiveSection('Upgrade')}
+                  />
+                )}
+                {activeSection === 'Generate AI Image' && (
+                  <GenerateAIImageView
+                    currentUser={currentUser}
+                    currentUserProfile={currentUserProfile}
+                    activeQuotaTier={activeQuotaTier}
+                    onNavigateUpgrade={() => setActiveSection('Upgrade')}
+                  />
+                )}
+                {activeSection === 'Games' && (
+                  <GamesView />
+                )}
+                {activeSection === 'Timer' && (
+                  <TimerView />
+                )}
+                {activeSection === 'Archives' && (
+                  tabItems.length === 0 ? (
+                    <div
+                      key={`${activeSection}-${activeSubTab}`}
+                      id={`blank-page-${activeSection.toLowerCase()}-${activeSubTab.toLowerCase().replace(/\s+/g, '-')}`}
+                      className="w-full h-full min-h-[300px] sm:min-h-[420px] bg-white dark:bg-zinc-900/60 rounded-2xl border border-dashed border-zinc-300 dark:border-zinc-800 flex flex-col items-center justify-center text-zinc-400 p-6 sm:p-10 shadow-2xs text-center"
+                    >
+                      <div className="w-14 h-14 rounded-2xl bg-zinc-100 dark:bg-zinc-800 flex items-center justify-center text-zinc-500 dark:text-zinc-400 mb-3 shadow-2xs">
+                        <Archive size={28} />
+                      </div>
+                      <h3 className="text-base font-bold text-zinc-800 dark:text-zinc-100">
+                        DMM Archives &bull; {activeSubTab}
+                      </h3>
+                      <p className="text-xs text-zinc-500 dark:text-zinc-400 mt-1 max-w-md">
+                        No archived media in {activeSubTab}. Content archived via Bulk Edit will appear here and can be restored at any time.
+                      </p>
+                    </div>
+                  ) : (
+                    <div className="w-full h-full overflow-y-auto pr-1 space-y-4">
+                      <div className="flex items-center justify-between pb-2 border-b border-zinc-200 dark:border-zinc-800">
+                        <div>
+                          <h3 className="text-sm font-bold text-zinc-800 dark:text-zinc-100 flex items-center gap-2">
+                            <Archive size={16} className="text-amber-500" />
+                            Archived {activeSubTab} ({sortedTabItems.length})
+                          </h3>
+                          <p className="text-xs text-zinc-500 dark:text-zinc-400">
+                            Archived items are preserved here and hidden from your active media feeds.
+                          </p>
+                        </div>
+                      </div>
+                      <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-3 gap-4">
+                        {sortedTabItems.map((item) => (
+                          <div
+                            key={item.id}
+                            className="p-4 rounded-2xl bg-zinc-900 border border-zinc-800 flex flex-col justify-between gap-3 text-white shadow-md"
+                          >
+                            <div className="space-y-1.5">
+                              <div className="flex items-center justify-between text-[11px] text-zinc-400">
+                                <span className="px-2 py-0.5 rounded-md bg-amber-500/20 text-amber-300 border border-amber-500/30 font-semibold">
+                                  Archived
+                                </span>
+                                {item.originalSection && (
+                                  <span>From: {item.originalSection}</span>
+                                )}
+                              </div>
+                              <h4 className="font-bold text-sm text-zinc-100 line-clamp-1">{item.title || 'Untitled'}</h4>
+                              {item.description && (
+                                <p className="text-xs text-zinc-400 line-clamp-2">{item.description}</p>
+                              )}
+                            </div>
+                            <div className="flex items-center justify-between pt-2.5 border-t border-zinc-800 text-xs">
+                              <span className="text-[11px] text-zinc-500 font-mono">
+                                {item.views !== undefined ? `${item.views} views` : '0 views'}
+                              </span>
+                              <div className="flex items-center gap-2">
+                                <button
+                                  type="button"
+                                  onClick={() => handleRestoreArchivedItem(item)}
+                                  className="px-2.5 py-1 rounded-lg bg-zinc-800 hover:bg-zinc-700 text-zinc-200 text-xs font-bold transition-colors cursor-pointer flex items-center gap-1 shadow-2xs"
+                                  title="Restore to active feed"
+                                >
+                                  <RotateCcw size={12} className="text-emerald-400" />
+                                  <span>Restore</span>
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => handleDeleteItem(item)}
+                                  className="p-1.5 rounded-lg hover:bg-rose-950/50 text-zinc-400 hover:text-rose-400 transition-colors cursor-pointer"
+                                  title="Move to Trash"
+                                >
+                                  <Trash2 size={13} />
+                                </button>
+                              </div>
+                            </div>
+                          </div>
+                        ))}
+                      </div>
+                    </div>
+                  )
                 )}
                 {activeSection === 'Terms of Service' && (
                   <div className="max-w-3xl mx-auto space-y-6 py-6">
@@ -4311,7 +7727,7 @@ export default function App() {
                         <p>2. Use of Service: You agree to use the dashboard responsibly and comply with all applicable local and international regulations.</p>
                         <p>3. User Data & Security: You retain all rights to your uploaded media, documents, and data. We ensure robust encryption and secure cloud storage.</p>
                         <p>4. Termination: We reserve the right to suspend or terminate access for violations of these terms.</p>
-                        <p>5. Account Deletion: You may request the deletion of your account at any time through the application settings. Account deletion is scheduled for 100 days after the request. During this period, you can restore your account by logging in. After 100 days, all your data (videos, showbiz news, photos, polls, quizzes, pages, and events) will be permanently and irreversibly deleted.</p>
+                        <p>5. Account Deletion: You may request the deletion of your account at any time through the application settings. Account deletion is scheduled for 100 days after the request. During this period, you can restore your account by logging in. After 100 days, all your data (videos, showbiz news, photos, polls, quizzes, shorts, products, pages, and events) will be permanently and irreversibly deleted.</p>
                       </div>
                     </div>
                   </div>
@@ -4333,27 +7749,80 @@ export default function App() {
                 )}
               </div>
             ) : itemsLoading ? (
-              <div className="w-full h-full flex flex-col items-center justify-center text-zinc-400">
-                <div className="w-7 h-7 border-2 border-zinc-300 border-t-zinc-900 rounded-full animate-spin mb-2" />
-                <p className="text-xs font-medium text-zinc-500">Loading {activeSubTab}...</p>
+              <div className="w-full h-full overflow-y-auto pr-1 space-y-4 animate-in fade-in duration-200">
+                <div className="flex items-center justify-between">
+                  <div className="flex items-center gap-2">
+                    <span className="text-xs sm:text-sm font-bold uppercase tracking-wider text-zinc-600 dark:text-zinc-400">
+                      {activeSection} &bull; {activeSubTab}
+                    </span>
+                  </div>
+                  <div className="flex items-center gap-2 text-xs text-zinc-500 dark:text-zinc-400">
+                    <span className="w-1.5 h-1.5 rounded-full bg-amber-500 animate-pulse" />
+                    <span>Syncing with Cloud Firestore...</span>
+                  </div>
+                </div>
+
+                <ItemCardSkeletonGrid activeSubTab={activeSubTab} viewMode={currentViewMode} />
               </div>
+            ) : activeSection === 'Solo Parent' ? (
+              activeSubTab === 'Google' ? (
+                <div className="w-full h-full flex items-center justify-center p-4">
+                  <SoloParentGoogleWidgetOne />
+                </div>
+              ) : activeSubTab === 'X (formerly Twitter)' ? (
+                <div className="w-full h-full flex items-center justify-center p-4">
+                  <SoloParentTwitterWidgetOne />
+                </div>
+              ) : activeSubTab === 'Instagram' ? (
+                <div className="w-full h-full flex items-center justify-center p-4">
+                  <SoloParentInstagramWidgetOne />
+                </div>
+              ) : activeSubTab === 'TikTok' ? (
+                <div className="w-full h-full flex items-center justify-center p-4">
+                  <SoloParentTikTokWidgetOne />
+                </div>
+              ) : activeSubTab === 'Patreon' ? (
+                <div className="w-full h-full flex items-center justify-center p-4">
+                  <SoloParentPatreonWidgetOne />
+                </div>
+              ) : activeSubTab === 'Twitch' ? (
+                <div className="w-full h-full flex items-center justify-center p-4">
+                  <SoloParentTwitchWidgetOne />
+                </div>
+              ) : (
+                <div
+                  key={`${activeSection}-${activeSubTab}`}
+                  id={`blank-page-${activeSection.toLowerCase().replace(/\s+/g, '-')}-${activeSubTab.toLowerCase().replace(/[^a-z0-9]+/g, '-')}`}
+                  className="w-full h-full min-h-[300px] sm:min-h-[420px] bg-white dark:bg-zinc-900/60 rounded-2xl border border-dashed border-zinc-300 dark:border-zinc-800 flex flex-col items-center justify-center text-zinc-400 p-6 sm:p-10 shadow-2xs text-center"
+                >
+                  <div className="w-14 h-14 rounded-2xl bg-zinc-100 dark:bg-zinc-800 flex items-center justify-center text-zinc-500 dark:text-zinc-400 mb-3 shadow-2xs">
+                    <HeartHandshake size={28} />
+                  </div>
+                  <h3 className="text-base font-bold text-zinc-800 dark:text-zinc-100">
+                    {activeSection} &bull; {activeSubTab}
+                  </h3>
+                  <p className="text-xs text-zinc-500 dark:text-zinc-400 mt-1 max-w-md">
+                    This is a blank page for {activeSubTab} in the Solo Parent section. No content available.
+                  </p>
+                </div>
+              )
             ) : tabItems.length === 0 ? (
               <div
                 key={`${activeSection}-${activeSubTab}`}
                 id={`blank-page-${activeSection.toLowerCase()}-${activeSubTab.toLowerCase().replace(/\s+/g, '-')}`}
-                className="w-full h-full min-h-[280px] sm:min-h-[380px] bg-white rounded-2xl border border-dashed border-zinc-300 flex flex-col items-center justify-center text-zinc-400 p-4 sm:p-8 shadow-xs text-center"
+                className="w-full h-full min-h-[280px] sm:min-h-[380px] bg-white dark:bg-zinc-900/80 rounded-2xl border border-dashed border-zinc-300 dark:border-zinc-800 flex flex-col items-center justify-center text-zinc-400 dark:text-zinc-300 p-4 sm:p-8 shadow-xs text-center transition-colors"
               >
-                <div className="w-12 h-12 rounded-2xl bg-zinc-100 flex items-center justify-center text-zinc-500 mb-3">
+                <div className="w-12 h-12 rounded-2xl bg-zinc-100 dark:bg-zinc-800 flex items-center justify-center text-zinc-500 dark:text-zinc-400 mb-3 shadow-2xs">
                   <Plus size={24} />
                 </div>
-                <h3 className="text-sm font-bold text-zinc-800">No {currentItemLabel} items yet</h3>
-                <p className="text-xs text-zinc-400 mt-1 max-w-sm mb-4">
+                <h3 className="text-sm font-bold text-zinc-800 dark:text-zinc-100">No {currentItemLabel} items yet</h3>
+                <p className="text-xs text-zinc-400 dark:text-zinc-400 mt-1 max-w-sm mb-4">
                   Click the button below to create your first {currentItemLabel.toLowerCase()} in {activeSection}.
                 </p>
                 <button
                   type="button"
                   onClick={handleCreateClick}
-                  className="px-4 py-2.5 bg-zinc-900 hover:bg-zinc-800 text-white rounded-xl text-xs font-bold transition-all cursor-pointer shadow-xs flex items-center gap-1.5"
+                  className="px-4 py-2.5 bg-[#3895CF] hover:bg-[#2d7eb3] text-white rounded-xl text-xs font-bold transition-all cursor-pointer shadow-xs active:scale-[0.98] flex items-center gap-1.5"
                 >
                   <Plus size={15} />
                   <span>Create {currentItemLabel}</span>
@@ -4361,10 +7830,121 @@ export default function App() {
               </div>
             ) : (
               <div className="w-full h-full overflow-y-auto pr-1 space-y-4">
-                <div className="flex items-center justify-between">
-                  <h3 className="text-xs sm:text-sm font-bold uppercase tracking-wider text-zinc-600">
-                    {activeSection} &bull; {activeSubTab} ({filteredTabItems.length}{searchQuery ? ` of ${tabItems.length}` : ''})
-                  </h3>
+                <div className="flex flex-wrap items-center justify-between gap-2.5">
+                  <div className="flex flex-wrap items-center gap-2 sm:gap-3">
+                    <h3 className="text-xs sm:text-sm font-bold uppercase tracking-wider text-zinc-600 dark:text-zinc-400">
+                      {activeSection} &bull; {activeSubTab} ({sortedTabItems.length}{searchQuery ? ` of ${tabItems.length}` : ''})
+                    </h3>
+
+                    {/* Feed Bulk Edit Mode & View Mode Controls */}
+                    {isFeedView && (
+                      <div className="flex items-center gap-1.5 flex-wrap">
+                        {tabItems.length > 0 && (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              if (isSelectionMode && selectedItemIds.size === 0) {
+                                setIsSelectionMode(false);
+                              } else {
+                                setIsSelectionMode(!isSelectionMode);
+                              }
+                            }}
+                            className={`px-2.5 py-1 rounded-xl text-xs font-bold transition-all cursor-pointer flex items-center gap-1.5 shadow-2xs ${
+                              isSelectionMode
+                                ? 'bg-[#3895CF] text-white shadow-xs'
+                                : 'bg-zinc-100 dark:bg-zinc-800 text-zinc-700 dark:text-zinc-200 hover:bg-zinc-200 dark:hover:bg-zinc-700'
+                            }`}
+                            title={isSelectionMode ? 'Exit Bulk Edit Mode' : 'Enter Bulk Edit Mode'}
+                          >
+                            <CheckSquare size={13} className={isSelectionMode ? 'text-white' : 'text-[#3895CF]'} />
+                            <span>{isSelectionMode ? 'Exit Selection' : 'Bulk Edit'}</span>
+                          </button>
+                        )}
+
+                        {isSelectionMode && sortedTabItems.length > 0 && (
+                          <button
+                            type="button"
+                            onClick={handleToggleSelectAll}
+                            className="px-2.5 py-1 text-xs font-bold text-zinc-600 dark:text-zinc-300 hover:text-zinc-900 dark:hover:text-white bg-zinc-100/80 dark:bg-zinc-800/80 rounded-xl transition-colors cursor-pointer border border-zinc-200/60 dark:border-zinc-700/60"
+                          >
+                            {sortedTabItems.every((it) => selectedItemIds.has(it.id))
+                              ? 'Deselect All'
+                              : `Select All (${sortedTabItems.length})`}
+                          </button>
+                        )}
+
+                        {/* View Switcher: Card View, Grid View, List View */}
+                        <div
+                          className="flex items-center p-0.5 rounded-xl bg-zinc-100 dark:bg-zinc-800 border border-zinc-200/80 dark:border-zinc-700/80 shadow-2xs shrink-0"
+                          role="group"
+                          aria-label="View mode layout switch"
+                        >
+                          <button
+                            type="button"
+                            onClick={() => handleSetViewMode('card')}
+                            className={`p-1.5 rounded-lg text-xs transition-all cursor-pointer flex items-center justify-center ${
+                              currentViewMode === 'card'
+                                ? 'bg-white dark:bg-zinc-900 text-zinc-900 dark:text-white shadow-xs font-bold'
+                                : 'text-zinc-500 hover:text-zinc-800 dark:hover:text-zinc-200'
+                            }`}
+                            title="Card View - Standard cards"
+                            aria-label="Card View"
+                          >
+                            <LayoutGrid size={13} />
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => handleSetViewMode('grid')}
+                            className={`p-1.5 rounded-lg text-xs transition-all cursor-pointer flex items-center justify-center ${
+                              currentViewMode === 'grid'
+                                ? 'bg-white dark:bg-zinc-900 text-zinc-900 dark:text-white shadow-xs font-bold'
+                                : 'text-zinc-500 hover:text-zinc-800 dark:hover:text-zinc-200'
+                            }`}
+                            title="Grid View - Compact visual tiles"
+                            aria-label="Grid View"
+                          >
+                            <Grid3X3 size={13} />
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => handleSetViewMode('list')}
+                            className={`p-1.5 rounded-lg text-xs transition-all cursor-pointer flex items-center justify-center ${
+                              currentViewMode === 'list'
+                                ? 'bg-white dark:bg-zinc-900 text-zinc-900 dark:text-white shadow-xs font-bold'
+                                : 'text-zinc-500 hover:text-zinc-800 dark:hover:text-zinc-200'
+                            }`}
+                            title="List View - Compact horizontal rows"
+                            aria-label="List View"
+                          >
+                            <List size={13} />
+                          </button>
+                        </div>
+
+                        {/* Sort Dropdown Selector */}
+                        <div className="relative">
+                          <select
+                            value={sortBy}
+                            onChange={(e) => setSortBy(e.target.value)}
+                            className="px-2.5 py-1.5 rounded-xl bg-zinc-100 dark:bg-zinc-800 border border-zinc-200/80 dark:border-zinc-700/80 text-xs font-bold text-zinc-700 dark:text-zinc-200 shadow-2xs cursor-pointer focus:outline-hidden focus:ring-2 focus:ring-[#3895CF]"
+                            aria-label="Sort items"
+                          >
+                            <option value="date-desc">Sort: Date (Newest)</option>
+                            <option value="date-asc">Sort: Date (Oldest)</option>
+                            <option value="time-desc">Sort: Time (Newest)</option>
+                            <option value="time-asc">Sort: Time (Oldest)</option>
+                            <option value="name-asc">Sort: Name (A to Z)</option>
+                            <option value="name-desc">Sort: Name (Z to A)</option>
+                            {activeSubTab === 'Products' && (
+                              <>
+                                <option value="price-asc">Pricing: Low to High</option>
+                                <option value="price-desc">Pricing: High to Low</option>
+                              </>
+                            )}
+                          </select>
+                        </div>
+                      </div>
+                    )}
+                  </div>
                   <div className="flex items-center gap-2">
                     {tabItems.some((i) => i.isLocalOnly) ? (
                       <button
@@ -4406,7 +7986,7 @@ export default function App() {
                   </div>
                 )}
 
-                {filteredTabItems.length === 0 ? (
+                {sortedTabItems.length === 0 ? (
                   <div className="w-full bg-white rounded-2xl border border-dashed border-zinc-300 p-8 flex flex-col items-center justify-center text-center shadow-xs">
                     <Search size={24} className="text-zinc-400 mb-2" />
                     <p className="text-xs font-bold text-zinc-800">
@@ -4439,54 +8019,66 @@ export default function App() {
                   </div>
                 ) : (
                   <motion.div
-                    key={`${activeSection}-${activeSubTab}-${searchQuery}-${selectedTagFilter || 'all'}`}
-                    initial="hidden"
-                    animate="show"
-                    variants={{
-                      hidden: { opacity: 0 },
-                      show: {
-                        opacity: 1,
-                        transition: {
-                          staggerChildren: 0.04,
-                          delayChildren: 0.02
-                        }
-                      }
-                    }}
-                    className={
-                      activeSubTab === 'Products' 
-                        ? "flex flex-col gap-3" 
-                        : activeSubTab === 'Shorts'
-                        ? "grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 gap-4"
-                        : "grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-3 gap-4"
-                    }
-                  >
-                    {filteredTabItems.map((item) => (
-                      <ItemCard
-                        key={item.id}
-                        item={item}
-                        activeSection={activeSection}
-                        activeSubTab={activeSubTab}
-                        searchQuery={searchQuery}
-                        selectedTagFilter={selectedTagFilter}
-                        activeMenuId={activeMenuId}
-                        setActiveMenuId={setActiveMenuId}
-                        onSelect={(it) => {
-                          if (it?.pricing || activeSubTab === 'Products') {
-                            handleRecordProductClick(it?.id);
+                      key={`${activeSection}-${activeSubTab}-${currentViewMode}-${searchQuery}-${selectedTagFilter || 'all'}`}
+                      initial="hidden"
+                      animate="show"
+                      variants={{
+                        hidden: { opacity: 0 },
+                        show: {
+                          opacity: 1,
+                          transition: {
+                            staggerChildren: 0.04,
+                            delayChildren: 0.02
                           }
-                          setSelectedItemDetail(it);
-                        }}
-                        onEdit={(it) => handleEditItem(it)}
-                        onDelete={(it) => handleDeleteItem(it)}
-                        onSelectTag={(tag) => setSelectedTagFilter(tag)}
-                        getDeleteLabel={getDeleteLabel}
-                      />
-                    ))}
-                </motion.div>
+                        }
+                      }}
+                      className={
+                        currentViewMode === 'list'
+                          ? "flex flex-col gap-2 sm:gap-2.5 md:gap-3"
+                          : currentViewMode === 'grid'
+                          ? "grid grid-cols-2 sm:grid-cols-3 md:grid-cols-3 lg:grid-cols-4 xl:grid-cols-5 2xl:grid-cols-6 gap-4 sm:gap-5 md:gap-6"
+                          : activeSubTab === 'Products' 
+                          ? "grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-4 sm:gap-5 md:gap-6" 
+                          : activeSubTab === 'Shorts'
+                          ? "grid grid-cols-2 sm:grid-cols-3 md:grid-cols-3 lg:grid-cols-4 xl:grid-cols-5 2xl:grid-cols-6 gap-4 sm:gap-5 md:gap-6"
+                          : "grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 2xl:grid-cols-4 gap-4 sm:gap-5 md:gap-6"
+                      }
+                    >
+                      {sortedTabItems.map((item) => (
+                        <ItemCard
+                          key={item.id}
+                          item={item}
+                          currentUser={currentUser}
+                          activeSection={activeSection}
+                          activeSubTab={activeSubTab}
+                          viewMode={currentViewMode}
+                          searchQuery={searchQuery}
+                          selectedTagFilter={selectedTagFilter}
+                          activeMenuId={activeMenuId}
+                          setActiveMenuId={setActiveMenuId}
+                          selectable={isFeedView}
+                          isSelectionMode={isSelectionMode}
+                          isSelected={selectedItemIds.has(item.id)}
+                          onToggleSelect={handleToggleSelectItem}
+                          onSelect={(it) => {
+                            if (it?.pricing || activeSubTab === 'Products') {
+                              handleRecordProductClick(it?.id);
+                            }
+                            setSelectedItemDetail(it);
+                          }}
+                          onEdit={(it) => handleEditItem(it)}
+                          onDelete={(it) => handleDeleteItem(it)}
+                          onSelectTag={(tag) => setSelectedTagFilter(tag)}
+                          getDeleteLabel={getDeleteLabel}
+                        />
+                      ))}
+                    </motion.div>
                 )}
+              
               </div>
             )}
-          </div>
+            </div>
+          )}
         </main>
 
         {/* Modal for Create / Edit (Video, Showbiz News, Photos, Polls, Quiz) */}
@@ -4518,16 +8110,33 @@ export default function App() {
           />
         )}
 
+
         {/* Modal for viewing item details, document formatting, video, poll, or quiz */}
         {selectedItemDetail && (
           <ItemDetailModal
             item={selectedItemDetail}
             subTab={activeSubTab}
+            currentUser={currentUser}
+            currentUserProfile={currentUserProfile}
             onClose={() => setSelectedItemDetail(null)}
             onEdit={(item) => handleEditItem(item)}
             onDelete={() => handleDeleteItem(selectedItemDetail)}
           />
         )}
+
+        {/* Modal for Switching Account */}
+        <SwitchAccountModal
+          isOpen={activeModal?.type === 'switch-account'}
+          onClose={() => setActiveModal(null)}
+          onAddAccount={() => setActiveModal({ type: 'add-account', item: 'User' })}
+          currentUser={currentUser}
+        />
+
+        {/* Modal for Adding Account */}
+        <AddAccountModal
+          isOpen={activeModal?.type === 'add-account'}
+          onClose={() => setActiveModal(null)}
+        />
 
         {/* My Cart Modal */}
         {showCartModal && (
@@ -4567,6 +8176,36 @@ export default function App() {
         {/* Firestore Rules & Database Setup Modal */}
         {showRulesModal && (
           <FirestoreRulesModal onClose={() => setShowRulesModal(false)} />
+        )}
+
+        {/* Collaboration Email Invites Modal (Accept or Decline up to 20 collaborations) */}
+        {showCollaborationInvitesModal && currentUser && (
+          <CollaborationInvitesModal
+            isOpen={showCollaborationInvitesModal}
+            onClose={() => setShowCollaborationInvitesModal(false)}
+            currentUser={currentUser}
+            onNotice={(msg) => setActionNotice(msg)}
+            onOpenSharedItem={(invite) => {
+              setShowCollaborationInvitesModal(false);
+              if (invite.section) {
+                setActiveSection(invite.section);
+              }
+              if (invite.subTab) {
+                setActiveSubTab(invite.subTab);
+              }
+              if (invite.itemSnapshot) {
+                setSelectedItemDetail({
+                  ...invite.itemSnapshot,
+                  id: invite.itemId,
+                  _collabRole: invite.role,
+                  _ownerUid: invite.ownerUid,
+                  _ownerEmail: invite.ownerEmail,
+                  _ownerName: invite.ownerName,
+                  _inviteId: invite.id
+                });
+              }
+            }}
+          />
         )}
 
         {/* Tag & Label Management System Modal */}
@@ -4614,6 +8253,68 @@ export default function App() {
           onTriggerCreate={handleCreateClick}
           isDarkMode={isDarkMode}
         />
+
+        {/* Contextual Floating Bulk Action Bar */}
+        {isFeedView && selectedItemIds.size > 0 && (
+          <BulkActionBar
+            selectedCount={selectedItemIds.size}
+            totalFilteredCount={sortedTabItems.length}
+            isAllSelected={sortedTabItems.length > 0 && sortedTabItems.every((i) => selectedItemIds.has(i.id))}
+            onToggleSelectAll={handleToggleSelectAll}
+            onClearSelection={handleClearSelection}
+            onOpenTagModal={() => setActiveBulkModal('tags')}
+            onOpenVisibilityModal={() => setActiveBulkModal('visibility')}
+            onOpenDeleteModal={() => setActiveBulkModal('delete')}
+            onPrint={() => setActiveBulkModal('print')}
+            isProcessing={isBulkProcessing}
+            showTagAndVisibility={!isArchiveDeleteOnlyFeed}
+          />
+        )}
+
+        {/* Batch Tagging Modal */}
+        <BulkTagModal
+          isOpen={activeBulkModal === 'tags'}
+          selectedItems={selectedMediaItems}
+          availableTags={availableTags.map((t) => t.name)}
+          onClose={() => setActiveBulkModal(null)}
+          onApplyTags={handleBatchTag}
+        />
+
+        {/* Batch Visibility Modal */}
+        <BulkVisibilityModal
+          isOpen={activeBulkModal === 'visibility'}
+          selectedItems={selectedMediaItems}
+          onClose={() => setActiveBulkModal(null)}
+          onApplyVisibility={handleBatchVisibility}
+        />
+
+        {/* Batch Deletion Modal */}
+        <BulkDeleteModal
+          isOpen={activeBulkModal === 'delete'}
+          selectedItems={selectedMediaItems}
+          onClose={() => setActiveBulkModal(null)}
+          onApplyDelete={handleBatchDelete}
+        />
+
+        {/* Printable Summary Grid Modal */}
+        <BulkPrintModal
+          isOpen={activeBulkModal === 'print'}
+          selectedItems={selectedMediaItems}
+          activeSubTab={activeSubTab}
+          activeSection={activeSection}
+          currentUserProfile={currentUserProfile}
+          currentUser={currentUser}
+          onClose={() => setActiveBulkModal(null)}
+        />
+      </div>
+    );
+  }
+
+  // Public Download APK screen when requested from Auth screen
+  if (showPublicApkPage) {
+    return (
+      <div className="min-h-screen w-full bg-zinc-100 dark:bg-zinc-950 text-zinc-900 dark:text-white">
+        <DownloadApkView onBack={() => setShowPublicApkPage(false)} />
       </div>
     );
   }
@@ -4622,10 +8323,19 @@ export default function App() {
   return (
     <div
       id="app-container"
-      className="min-h-screen bg-zinc-100 dark:bg-zinc-950 flex items-center justify-center px-4 py-8 sm:px-6 md:px-8 lg:py-12 text-zinc-900 dark:text-white relative"
+      className="min-h-screen bg-zinc-100 dark:bg-zinc-950 flex flex-col items-center justify-center gap-4 px-4 py-8 sm:px-6 md:px-8 lg:py-12 text-zinc-900 dark:text-white relative"
     >
-      {/* Theme Toggle Button for Auth Screen */}
-      <div className="absolute top-4 right-4 sm:top-6 sm:right-6">
+      {/* Top-right Controls for Auth Screen */}
+      <div className="absolute top-4 right-4 sm:top-6 sm:right-6 flex items-center gap-2">
+        <button
+          type="button"
+          onClick={() => setShowPublicApkPage(true)}
+          className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl text-xs font-bold text-zinc-800 dark:text-zinc-100 hover:bg-zinc-200/70 dark:hover:bg-zinc-800 transition-colors cursor-pointer min-h-[40px] border border-zinc-200/80 dark:border-zinc-800 bg-white/85 dark:bg-zinc-900/85 backdrop-blur-xs shadow-2xs"
+          title="Open Android APK Download Page"
+        >
+          <Download size={15} />
+          <span>Download APK</span>
+        </button>
         <button
           type="button"
           onClick={() => setIsDarkMode((prev) => !prev)}
@@ -5253,6 +8963,9 @@ export default function App() {
           </div>
         )}
       </AnimatePresence>
+
+      {/* Offline Mode Toast Notification & Auto-recovery Monitor */}
+      <OfflineToast onNavigateToHelp={() => setActiveSection('Help')} />
     </div>
   );
 }

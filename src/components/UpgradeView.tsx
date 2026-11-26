@@ -25,7 +25,8 @@ import {
   Tag,
   MapPin,
   ShoppingBag,
-  Clapperboard
+  Clapperboard,
+  Wand2
 } from 'lucide-react';
 import { BillingCycle, QuotaTierConfig, QuotaTierName, UserProfile } from '../types';
 import { QUOTA_TIERS, QUOTA_TIER_NAMES } from '../data/quotaTiers';
@@ -498,6 +499,24 @@ export const UpgradeView: React.FC<UpgradeViewProps> = ({ activeTier, currentUse
                       </span>
                       <span className="font-bold font-mono">
                         {tier.limits.tags?.toLocaleString() || '20'}
+                      </span>
+                    </div>
+                    <div className="flex items-center justify-between pt-1 border-t border-dashed border-zinc-200/40">
+                      <span className="flex items-center gap-1.5">
+                        <Sparkles size={13} className={isPopular ? 'text-amber-300' : 'text-amber-500'} />
+                        <span>Gemini AI Chat:</span>
+                      </span>
+                      <span className="font-bold font-mono text-amber-500">
+                        {tierName === 'Free' ? '25 / day' : tierName === 'Bronze' || tierName === 'Silver' ? '250 / day' : 'Unlimited'}
+                      </span>
+                    </div>
+                    <div className="flex items-center justify-between pt-1 border-t border-dashed border-zinc-200/40">
+                      <span className="flex items-center gap-1.5">
+                        <Wand2 size={13} className={isPopular ? 'text-violet-300' : 'text-violet-600'} />
+                        <span>Image Tokens:</span>
+                      </span>
+                      <span className="font-bold font-mono text-violet-500">
+                        {tierName === 'Free' ? '10 tokens / day' : tierName === 'Bronze' ? '50 tokens / day' : tierName === 'Silver' ? '100 tokens / day' : tierName === 'Ruby' ? '250 tokens / day' : tierName === 'Gold' ? '500 tokens / day' : tierName === 'Diamond' ? '1,000 tokens / day' : 'Unlimited tokens'}
                       </span>
                     </div>
                   </div>

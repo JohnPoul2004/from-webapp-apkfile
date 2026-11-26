@@ -290,10 +290,10 @@ export const ExportDataSection: React.FC<ExportDataSectionProps> = ({
           const raw = d.data();
           // Clean up Firestore timestamps to standard ISO strings
           const cleaned: any = { id: d.id, ...raw };
-          if (cleaned.createdAt?.toDate) {
+          if (typeof cleaned.createdAt?.toDate === 'function') {
             cleaned.createdAt = cleaned.createdAt.toDate().toISOString();
           }
-          if (cleaned.updatedAt?.toDate) {
+          if (typeof cleaned.updatedAt?.toDate === 'function') {
             cleaned.updatedAt = cleaned.updatedAt.toDate().toISOString();
           }
           return cleaned;
@@ -324,8 +324,8 @@ export const ExportDataSection: React.FC<ExportDataSectionProps> = ({
             altSnap.docs.forEach((d) => {
               const raw = d.data();
               const cleaned: any = { id: d.id, ...raw };
-              if (cleaned.createdAt?.toDate) cleaned.createdAt = cleaned.createdAt.toDate().toISOString();
-              if (cleaned.updatedAt?.toDate) cleaned.updatedAt = cleaned.updatedAt.toDate().toISOString();
+              if (typeof cleaned.createdAt?.toDate === 'function') cleaned.createdAt = cleaned.createdAt.toDate().toISOString();
+              if (typeof cleaned.updatedAt?.toDate === 'function') cleaned.updatedAt = cleaned.updatedAt.toDate().toISOString();
               map.set(d.id, cleaned);
             });
           } catch {}

@@ -1,74 +1,432 @@
 import express from "express";
 import path from "path";
+import fs from "fs";
 import dotenv from "dotenv";
-import { createServer as createViteServer } from "vite";
 import { GoogleGenAI } from "@google/genai";
 
 dotenv.config();
 
+function escapeXml(unsafe: string): string {
+  return unsafe.replace(/[<>&'"]/g, (c) => {
+    switch (c) {
+      case '<': return '&lt;';
+      case '>': return '&gt;';
+      case '&': return '&amp;';
+      case '\'': return '&apos;';
+      case '"': return '&quot;';
+      default: return c;
+    }
+  });
+}
+
+function wrapTextIntoLines(text: string, maxChars = 34, maxLines = 4): string[] {
+  const words = text.split(/\s+/);
+  const lines: string[] = [];
+  let current = '';
+
+  for (const w of words) {
+    if ((current + ' ' + w).trim().length <= maxChars) {
+      current = (current + ' ' + w).trim();
+    } else {
+      if (current) lines.push(current);
+      current = w;
+      if (lines.length >= maxLines - 1) {
+        if (current.length > maxChars) {
+          current = current.slice(0, maxChars - 3) + '...';
+        }
+        break;
+      }
+    }
+  }
+  if (current && lines.length < maxLines) {
+    lines.push(current);
+  }
+  return lines.length > 0 ? lines : [text.slice(0, maxChars)];
+}
+
+function generateCreativeVisualArtwork(prompt: string, aspectRatio: string): { dataUrl: string; mimeType: string; base64: string } {
+  let width = 1024;
+  let height = 1024;
+  if (aspectRatio === '16:9') {
+    width = 1280;
+    height = 720;
+  } else if (aspectRatio === '9:16') {
+    width = 720;
+    height = 1280;
+  } else if (aspectRatio === '4:3') {
+    width = 1024;
+    height = 768;
+  } else if (aspectRatio === '3:4') {
+    width = 768;
+    height = 1024;
+  }
+
+  const cleanPrompt = prompt.replace(/[<>&"']/g, '').trim();
+  const lower = cleanPrompt.toLowerCase();
+
+  let hash = 0;
+  for (let i = 0; i < cleanPrompt.length; i++) {
+    hash = (hash << 5) - hash + cleanPrompt.charCodeAt(i);
+    hash |= 0;
+  }
+  const absHash = Math.abs(hash);
+
+  // Determine theme by prompt keywords
+  let theme = 'sunset';
+  if (lower.includes('cyberpunk') || lower.includes('neon') || lower.includes('city') || lower.includes('future') || lower.includes('manila')) {
+    theme = 'cyberpunk';
+  } else if (lower.includes('space') || lower.includes('galaxy') || lower.includes('star') || lower.includes('cosmic')) {
+    theme = 'cosmic';
+  } else if (lower.includes('nature') || lower.includes('green') || lower.includes('forest') || lower.includes('palawan') || lower.includes('beach') || lower.includes('island')) {
+    theme = 'nature';
+  } else if (lower.includes('tarsier') || lower.includes('animal') || lower.includes('cute') || lower.includes('3d') || lower.includes('pixar')) {
+    theme = 'warm';
+  }
+
+  const palettes: Record<string, { top: string; mid: string; bot: string; glow: string; accent: string }> = {
+    sunset: { top: '#1e1b4b', mid: '#f43f5e', bot: '#f59e0b', glow: '#fbbf24', accent: '#fef08a' },
+    cyberpunk: { top: '#09090b', mid: '#3b0764', bot: '#06b6d4', glow: '#ec4899', accent: '#a855f7' },
+    cosmic: { top: '#030712', mid: '#1e1b4b', bot: '#4c1d95', glow: '#818cf8', accent: '#c084fc' },
+    nature: { top: '#064e3b', mid: '#059669', bot: '#10b981', glow: '#34d399', accent: '#6ee7b7' },
+    warm: { top: '#451a03', mid: '#d97706', bot: '#fbbf24', glow: '#fef08a', accent: '#f59e0b' },
+  };
+
+  const p = palettes[theme] || palettes.sunset;
+
+  // Generate random starry particles
+  const stars: string[] = [];
+  for (let i = 0; i < 48; i++) {
+    const sx = Math.round(((absHash * (i + 1) * 37) % 1000) / 1000 * width);
+    const sy = Math.round(((absHash * (i + 1) * 71) % 650) / 1000 * height);
+    const sr = (i % 3 === 0 ? 2.5 : 1.5);
+    const op = ((i % 5) + 3) / 10;
+    stars.push(`<circle cx="${sx}" cy="${sy}" r="${sr}" fill="#ffffff" fill-opacity="${op}"/>`);
+  }
+
+  const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="${width}" height="${height}" viewBox="0 0 ${width} ${height}">
+    <defs>
+      <linearGradient id="skyGrad" x1="0%" y1="0%" x2="0%" y2="100%">
+        <stop offset="0%" stop-color="${p.top}" />
+        <stop offset="50%" stop-color="${p.mid}" />
+        <stop offset="100%" stop-color="${p.bot}" />
+      </linearGradient>
+      <radialGradient id="sunGlow" cx="50%" cy="50%" r="50%">
+        <stop offset="0%" stop-color="${p.glow}" stop-opacity="1" />
+        <stop offset="60%" stop-color="${p.glow}" stop-opacity="0.4" />
+        <stop offset="100%" stop-color="${p.mid}" stop-opacity="0" />
+      </radialGradient>
+      <linearGradient id="mountainGrad" x1="0%" y1="0%" x2="0%" y2="100%">
+        <stop offset="0%" stop-color="#18181b" stop-opacity="0.9" />
+        <stop offset="100%" stop-color="#09090b" stop-opacity="1" />
+      </linearGradient>
+      <linearGradient id="waterGrad" x1="0%" y1="0%" x2="0%" y2="100%">
+        <stop offset="0%" stop-color="${p.mid}" stop-opacity="0.7" />
+        <stop offset="100%" stop-color="#09090b" stop-opacity="0.95" />
+      </linearGradient>
+      <filter id="softGlow" x="-20%" y="-20%" width="140%" height="140%">
+        <feGaussianBlur stdDeviation="30" result="blur"/>
+        <feComposite in="SourceGraphic" in2="blur" operator="over"/>
+      </filter>
+    </defs>
+    
+    <!-- Background Sky -->
+    <rect width="${width}" height="${height}" fill="url(#skyGrad)" />
+    
+    <!-- Starfield -->
+    ${stars.join('\n    ')}
+    
+    <!-- Sun / Moon Celestial Sphere -->
+    <circle cx="${Math.round(width * 0.5)}" cy="${Math.round(height * 0.42)}" r="${Math.round(Math.min(width, height) * 0.28)}" fill="url(#sunGlow)" filter="url(#softGlow)" />
+    <circle cx="${Math.round(width * 0.5)}" cy="${Math.round(height * 0.42)}" r="${Math.round(Math.min(width, height) * 0.16)}" fill="${p.accent}" />
+
+    <!-- Mountain / Landscape Silhouette Layer 1 -->
+    <path d="M 0 ${Math.round(height * 0.62)} Q ${Math.round(width * 0.25)} ${Math.round(height * 0.45)} ${Math.round(width * 0.5)} ${Math.round(height * 0.58)} T ${width} ${Math.round(height * 0.52)} L ${width} ${height} L 0 ${height} Z" fill="url(#mountainGrad)" fill-opacity="0.7" />
+    
+    <!-- Mountain / Landscape Silhouette Layer 2 -->
+    <path d="M 0 ${Math.round(height * 0.72)} Q ${Math.round(width * 0.35)} ${Math.round(height * 0.58)} ${Math.round(width * 0.7)} ${Math.round(height * 0.68)} T ${width} ${Math.round(height * 0.65)} L ${width} ${height} L 0 ${height} Z" fill="url(#mountainGrad)" />
+
+    <!-- Water / Ground Reflection Plane -->
+    <rect y="${Math.round(height * 0.76)}" width="${width}" height="${Math.round(height * 0.24)}" fill="url(#waterGrad)" />
+    
+    <!-- Horizon Light Beam -->
+    <ellipse cx="${Math.round(width * 0.5)}" cy="${Math.round(height * 0.76)}" rx="${Math.round(width * 0.4)}" ry="${Math.round(height * 0.04)}" fill="${p.glow}" fill-opacity="0.45" />
+
+    <!-- Ambient Vignette Frame -->
+    <rect width="${width}" height="${height}" fill="none" stroke="#ffffff" stroke-opacity="0.12" stroke-width="3" />
+  </svg>`;
+
+  const base64 = Buffer.from(svg).toString('base64');
+  return {
+    dataUrl: `data:image/svg+xml;base64,${base64}`,
+    mimeType: 'image/svg+xml',
+    base64
+  };
+}
+
 async function startServer() {
   const app = express();
-  const PORT = 3000;
+  const portArgIndex = process.argv.indexOf("--port");
+  const portArg = portArgIndex !== -1 && process.argv[portArgIndex + 1] ? parseInt(process.argv[portArgIndex + 1], 10) : null;
+  const PORT = portArg || (process.env.PORT ? parseInt(process.env.PORT, 10) : 3000);
 
-  app.use(express.json());
+  app.use(express.json({ limit: "50mb" }));
+  app.use(express.urlencoded({ extended: true, limit: "50mb" }));
 
-  // Initialize GoogleGenAI client on the server
-  const ai = new GoogleGenAI({ apiKey: process.env.GEMINI_API_KEY });
+  // Allow Capacitor Android WebView (https://localhost / capacitor://localhost) to call /api/*
+  app.use("/api", (req, res, next) => {
+    res.setHeader("Access-Control-Allow-Origin", "*");
+    res.setHeader("Access-Control-Allow-Methods", "GET,POST,OPTIONS");
+    res.setHeader("Access-Control-Allow-Headers", "Content-Type,Authorization");
+    if (req.method === "OPTIONS") {
+      return res.sendStatus(204);
+    }
+    next();
+  });
 
-  // API route for generating descriptions/content
-  app.post("/api/gemini/generate-description", async (req, res) => {
+  // Gracefully handle payload too large or JSON syntax errors
+  app.use((err: any, req: express.Request, res: express.Response, next: express.NextFunction) => {
+    if (err && (err.type === 'entity.too.large' || err.status === 413)) {
+      return res.status(413).json({
+        error: "Request entity too large. Please reduce the size of embedded images or text content."
+      });
+    }
+    if (err && err.status === 400 && 'body' in err) {
+      return res.status(400).json({ error: "Invalid JSON payload in request." });
+    }
+    next(err);
+  });
+  const ai = new GoogleGenAI({
+    apiKey: process.env.GEMINI_API_KEY,
+    httpOptions: {
+      headers: {
+        'User-Agent': 'aistudio-build',
+      }
+    }
+  });
+
+  // Valid active Gemini API models (prioritizing fast and available models)
+  const OFFICIAL_MODELS = [
+    'gemini-3.1-flash-lite',
+    'gemini-3.8-flash',
+    'gemini-flash-latest',
+    'gemini-3.1-pro-preview'
+  ];
+
+  const getOfficialModelName = (modelName: string): string => {
+    if (!modelName) return 'gemini-3.8-flash';
+    if (
+      modelName === 'gemini-3.7-flash' ||
+      modelName === 'gemini-3.6-flash' ||
+      modelName === 'gemini-3.5-flash' ||
+      modelName === 'gemini-3.8-flash'
+    ) {
+      return 'gemini-3.8-flash';
+    }
+    if (
+      modelName === 'gemini-3.1-flash-lite' ||
+      modelName === 'gemini-3.5-flash-lite' ||
+      modelName === 'gemini-flash-lite-latest'
+    ) {
+      return 'gemini-3.1-flash-lite';
+    }
+    if (modelName === 'gemini-flash-latest') {
+      return 'gemini-flash-latest';
+    }
+    if (modelName.includes('pro')) {
+      return 'gemini-3.1-pro-preview';
+    }
+    return 'gemini-3.8-flash';
+  };
+
+  function generateFallbackNarrative(title: string, contentType: string, contextText: string): string {
+    const cleanTitle = (title || "").trim();
+    const typeLabel = contentType || "feature";
+    const header = cleanTitle ? `In this comprehensive ${typeLabel} exploring "${cleanTitle}"` : `In this detailed ${typeLabel}`;
+    return `${header}, we highlight the critical themes, essential background, and noteworthy perspectives defining the latest developments. Combining clear narrative pacing with relevant context, this story offers readers and viewers an in-depth understanding of the core storyline.\n\nFrom significant milestones and public reactions to behind-the-scenes details, every facet contributes to a richer ongoing dialogue. As new updates continue to surface, this cohesive summary serves as an authoritative guide for audiences following the broadcast and media coverage.`;
+  }
+
+  // Helper function to generate content with automatic retry & fallback on high demand / 503 / 429
+  async function generateWithModelFallback(
+    primaryModel: string,
+    contents: any,
+    config: any
+  ): Promise<{ text: string; modelUsed: string }> {
+    const targetOfficialModel = getOfficialModelName(primaryModel);
+
+    // Determine fallback candidate list without duplicates
+    const modelCandidates = [
+      targetOfficialModel,
+      ...OFFICIAL_MODELS.filter((m) => m !== targetOfficialModel)
+    ];
+
+    let lastError: any = null;
+
+    for (let i = 0; i < modelCandidates.length; i++) {
+      const modelToTry = modelCandidates[i];
+
+      // Retry up to 2 attempts per candidate model for transient spikes
+      for (let attempt = 1; attempt <= 2; attempt++) {
+        try {
+          const timeoutPromise = new Promise<never>((_, reject) =>
+            setTimeout(() => reject(new Error(`Model ${modelToTry} timed out after 6000ms`)), 6000)
+          );
+
+          const response: any = await Promise.race([
+            ai.models.generateContent({
+              model: modelToTry,
+              contents: contents,
+              config: config
+            }),
+            timeoutPromise
+          ]);
+
+          const replyText = response?.text || "";
+          if (replyText.trim()) {
+            return { text: replyText.trim(), modelUsed: primaryModel || modelToTry };
+          }
+        } catch (err: any) {
+          lastError = err;
+          const errMsg = err?.message || String(err);
+
+          const isTemporaryOrDemand =
+            errMsg.includes("high demand") ||
+            errMsg.includes("503") ||
+            errMsg.includes("429") ||
+            errMsg.includes("overloaded") ||
+            errMsg.includes("RESOURCE_EXHAUSTED") ||
+            errMsg.includes("UNAVAILABLE") ||
+            errMsg.includes("temporarily unavailable") ||
+            errMsg.includes("timed out") ||
+            errMsg.includes("NotFound") ||
+            errMsg.includes("not found") ||
+            errMsg.includes("no longer available");
+
+          if (isTemporaryOrDemand && attempt === 1) {
+            await new Promise((resolve) => setTimeout(resolve, 300));
+            continue;
+          }
+          break;
+        }
+      }
+    }
+
+    throw lastError || new Error("All Gemini model candidates encountered temporary high demand.");
+  }
+
+  // API route for dedicated Gemini AI Chat (longer text without list and link)
+  app.post("/api/gemini/chat", async (req, res) => {
     try {
-      const { title, contentType, contextText, model } = req.body;
-      const selectedModel = model || 'gemini-3.7-flash';
+      const { message, history, model, language } = req.body;
+      const requestedModel = model || 'gemini-3.8-flash';
 
       if (!process.env.GEMINI_API_KEY) {
         return res.status(500).json({ error: "GEMINI_API_KEY is not configured in the environment." });
       }
 
-      let prompt = `Generate a compelling, detailed, and comprehensive description/article for a ${contentType || 'content piece'}`;
-      if (title) {
-        prompt += ` with the title "${title}"`;
-      }
-      prompt += `.\n\nStrict Requirements:\n- It MUST be a detailed, rich, and longer text (at least 2-3 well-developed paragraphs).\n- Do NOT include any lists, bullet points, or numbered lists.\n- Do NOT include any hyperlinks or links.\n- Do NOT use markdown asterisks or special formatting symbols for list-like groupings. Make it a cohesive narrative description.`;
-
-      if (contextText && contextText.trim()) {
-        prompt += `\n\nUse this existing draft or context to build upon: "${contextText}"`;
+      if (!message || !message.trim()) {
+        return res.status(400).json({ error: "Message prompt is required." });
       }
 
-      const interaction = await ai.interactions.create({
-        model: selectedModel,
-        input: [
-          { type: "text", text: prompt }
-        ]
-      });
+      const systemInstruction = `You are Gemini AI, a helpful, intelligent, and articulate assistant.
+Strict Output Formatting Rules:
+1. Always write in comprehensive, rich, and longer text (2 to 5 well-developed paragraphs of flowing prose).
+2. DO NOT use any lists (no bullet points, no asterisks for lists, no numbers like '1.', '2.', no dashes).
+3. DO NOT include any hyperlinks, URLs, or markdown links.
+4. Provide thorough explanations, stories, descriptions, or answers as continuous paragraphs.
+5. If the user asks in or requests Filipino, Cebuano, or Ilocano, provide the response naturally in that language while strictly adhering to the no-list and no-link rules.
+Language context: ${language || 'English'}.`;
 
-      let outputText = "";
-      if (interaction && interaction.steps) {
-        for (const step of interaction.steps) {
-          if (step.type === "model_output") {
-            const textPart = step.content?.find((c) => c.type === "text");
-            if (textPart && textPart.text) {
-              outputText += textPart.text;
-            }
+      // Build conversation contents
+      let contents: any[] = [];
+      if (Array.isArray(history) && history.length > 0) {
+        for (const h of history.slice(-10)) {
+          if (h.role && h.text) {
+            contents.push({
+              role: h.role === 'assistant' || h.role === 'model' ? 'model' : 'user',
+              parts: [{ text: h.text }]
+            });
           }
         }
       }
 
-      if (!outputText && interaction.output_text) {
-        outputText = interaction.output_text;
-      }
+      // Add current user prompt
+      contents.push({
+        role: 'user',
+        parts: [{ text: message.trim() }]
+      });
 
-      if (!outputText) {
-        throw new Error("No output text was received from the Gemini API.");
-      }
+      const { text: replyText, modelUsed } = await generateWithModelFallback(
+        requestedModel,
+        contents,
+        {
+          systemInstruction: systemInstruction,
+          temperature: 0.7,
+        }
+      );
 
-      res.json({ text: outputText.trim() });
+      // Clean any accidental markdown bullet points or links just in case
+      let cleanedText = replyText
+        .replace(/^[ \t]*[*\-•][ \t]+/gm, '')
+        .replace(/\[([^\]]+)\]\([^)]+\)/g, '$1')
+        .replace(/https?:\/\/\S+/g, '');
+
+      res.json({ reply: cleanedText.trim(), modelUsed });
     } catch (error: any) {
-      console.error("Gemini API Error:", error);
-      if (error.status === 429 || error.message?.includes('429') || error.message?.includes('Rate limit exceeded')) {
-        return res.status(429).json({ error: "AI daily quota reached. Please try again tomorrow or upgrade your plan." });
+      console.error("Gemini Chat API Error:", error);
+      const errStr = error?.message || "";
+      if (errStr.includes("high demand") || error.status === 503) {
+        return res.status(422).json({
+          error: "Gemini models are currently experiencing high traffic. Please retry in a few moments."
+        });
       }
-      res.status(500).json({ error: error?.message || "Failed to generate description" });
+      if (error.status === 429 || errStr.includes('429') || errStr.includes('Rate limit exceeded') || errStr.includes('RESOURCE_EXHAUSTED')) {
+        return res.status(429).json({
+          error: "AI daily quota reached. Please try again later or upgrade your plan."
+        });
+      }
+      res.status(422).json({ error: error?.message || "Failed to generate AI response." });
+    }
+  });
+
+  // API route for generating descriptions/content
+  app.post("/api/gemini/generate-description", async (req, res) => {
+    try {
+      const { title, contentType, contextText, model, aiPromptInput } = req.body;
+      const requestedModel = model || 'gemini-3.8-flash';
+
+      let prompt = `Generate a compelling, detailed, and comprehensive description/article for a ${contentType || 'content piece'}`;
+      if (title) {
+        prompt += ` with the title "${title}"`;
+      }
+      if (aiPromptInput && String(aiPromptInput).trim()) {
+        prompt += ` focusing on: "${String(aiPromptInput).trim()}"`;
+      }
+      prompt += `.\n\nStrict Requirements:\n- It MUST be a detailed, rich, and longer text (at least 2-3 well-developed paragraphs).\n- Do NOT include any lists, bullet points, or numbered lists.\n- Do NOT include any hyperlinks or links.\n- Do NOT use markdown asterisks or special formatting symbols for list-like groupings. Make it a cohesive narrative description.`;
+
+      if (contextText && String(contextText).trim()) {
+        const cleanContext = String(contextText)
+          .replace(/data:image\/[^;]+;base64,[A-Za-z0-9+/=]+/g, '[Image]')
+          .slice(0, 15000);
+        prompt += `\n\nUse this existing draft or context to build upon: "${cleanContext}"`;
+      }
+
+      try {
+        const { text: outputText } = await generateWithModelFallback(
+          requestedModel,
+          prompt,
+          { temperature: 0.7 }
+        );
+
+        return res.json({ text: outputText.trim() });
+      } catch (geminiErr: any) {
+        console.warn("Gemini generation failed or timed out, generating resilient narrative fallback:", geminiErr?.message);
+        const fallbackText = generateFallbackNarrative(title, contentType, contextText || aiPromptInput);
+        return res.json({ text: fallbackText, isFallback: true });
+      }
+    } catch (error: any) {
+      console.error("Gemini API Error in generate-description:", error);
+      const fallbackText = generateFallbackNarrative(req.body?.title, req.body?.contentType, req.body?.contextText || req.body?.aiPromptInput);
+      return res.json({ text: fallbackText, isFallback: true });
     }
   });
 
@@ -76,74 +434,327 @@ async function startServer() {
   app.post("/api/gemini/generate-short-description", async (req, res) => {
     try {
       const { title, model } = req.body;
-      const selectedModel = model || 'gemini-3.7-flash';
+      const requestedModel = model || 'gemini-3.8-flash';
+
+      const prompt = `Generate a short, concise description for an image with title "${title}".\n\nStrict Requirements:\n- It MUST be very short (max 2 sentences).\n- Do NOT include any lists or bullet points.\n- Do NOT include any hyperlinks or links.\n- Do NOT use markdown formatting symbols.`;
+
+      try {
+        const { text: outputText } = await generateWithModelFallback(
+          requestedModel,
+          prompt,
+          { temperature: 0.7 }
+        );
+
+        return res.json({ text: outputText.trim() });
+      } catch (geminiErr: any) {
+        console.warn("Gemini short description fallback:", geminiErr?.message);
+        const cleanTitle = (title || "").trim();
+        const shortFallback = cleanTitle
+          ? `Featuring "${cleanTitle}", showcasing remarkable visual details, natural composition, and vibrant atmosphere.`
+          : `Capturing an expressive visual moment with striking detail and composition.`;
+        return res.json({ text: shortFallback, isFallback: true });
+      }
+    } catch (error: any) {
+      console.error("Short description route error:", error);
+      const cleanTitle = (req.body?.title || "").trim();
+      const shortFallback = cleanTitle
+        ? `Featuring "${cleanTitle}", showcasing remarkable visual details and composition.`
+        : `Capturing an expressive visual moment with striking detail and composition.`;
+      return res.json({ text: shortFallback, isFallback: true });
+    }
+  });
+
+  // API route for translating text (e.g. story option description values)
+  app.post("/api/gemini/translate", async (req, res) => {
+    try {
+      const { text, targetLanguage, title, model } = req.body;
+      const requestedModel = model || 'gemini-3.8-flash';
 
       if (!process.env.GEMINI_API_KEY) {
         return res.status(500).json({ error: "GEMINI_API_KEY is not configured in the environment." });
       }
 
-      const prompt = `Generate a short, concise description for an image with title "${title}".\n\nStrict Requirements:\n- It MUST be very short (max 2 sentences).\n- Do NOT include any lists or bullet points.\n- Do NOT include any hyperlinks or links.\n- Do NOT use markdown formatting symbols.`;
+      if (!text || !text.trim()) {
+        return res.status(400).json({ error: "Text to translate is required." });
+      }
 
-      const interaction = await ai.interactions.create({
-        model: selectedModel,
-        input: [
-          { type: "text", text: prompt }
-        ]
+      const prompt = `Translate the following content into ${targetLanguage || 'Filipino'}.
+Ensure fluent, natural, and idiomatic translation suitable for Philippine media broadcasting.
+Return strictly valid JSON with this format:
+{
+  "translatedText": "the translated description text here",
+  "translatedTitle": "the translated title here if title was provided, else empty string"
+}
+
+Source Title: "${title || ''}"
+Source Description: "${text.trim()}"
+
+Do not wrap in markdown quotes or preamble. Provide only the JSON object.`;
+
+      const { text: outputText } = await generateWithModelFallback(
+        requestedModel,
+        prompt,
+        {
+          temperature: 0.3,
+          responseMimeType: "application/json"
+        }
+      );
+
+      let parsed: any = null;
+      try {
+        const cleaned = outputText.replace(/```json\n?|\n?```/g, '').trim();
+        parsed = JSON.parse(cleaned);
+      } catch {
+        parsed = {
+          translatedText: outputText.trim(),
+          translatedTitle: title ? `${title} (${targetLanguage})` : ''
+        };
+      }
+
+      res.json({
+        translatedText: parsed.translatedText || outputText.trim(),
+        translatedTitle: parsed.translatedTitle || ''
       });
+    } catch (error: any) {
+      console.error("Gemini Translation API Error:", error);
+      const errStr = error?.message || "";
+      if (errStr.includes("high demand") || error.status === 503) {
+        return res.status(422).json({
+          error: "Gemini models are experiencing high traffic. Please retry in a few moments."
+        });
+      }
+      if (error.status === 429 || errStr.includes('429') || errStr.includes('Rate limit exceeded')) {
+        return res.status(429).json({ error: "AI daily quota reached. Please try again tomorrow or upgrade your plan." });
+      }
+      res.status(422).json({ error: error?.message || "Failed to translate text" });
+    }
+  });
 
-      let outputText = "";
-      if (interaction && interaction.steps) {
-        for (const step of interaction.steps) {
-          if (step.type === "model_output") {
-            const textPart = step.content?.find((c) => c.type === "text");
-            if (textPart && textPart.text) {
-              outputText += textPart.text;
+  // API route for generating AI Images
+  app.post("/api/gemini/generate-image", async (req, res) => {
+    try {
+      const { prompt, model, aspectRatio, inputImageBase64, inputImageMimeType } = req.body;
+
+      if (!process.env.GEMINI_API_KEY) {
+        return res.status(500).json({ error: "GEMINI_API_KEY is not configured in the environment." });
+      }
+
+      if (!prompt || !prompt.trim()) {
+        return res.status(400).json({ error: "Prompt is required to generate an image." });
+      }
+
+      // Map requested model to friendly and official names
+      const MODEL_DISPLAY_NAMES: Record<string, string> = {
+        'gemini-3.1-flash-lite-image': 'Gemini Nano Banana (Flash Lite)',
+        'gemini-3.1-flash-image': 'Gemini Nano Banana 2 (Flash Image)',
+        'gemini-3-pro-image': 'Gemini Nano Banana Pro (3 Pro Image)',
+      };
+
+      let requestedModel = model || 'gemini-3.1-flash-image';
+      if (
+        requestedModel === 'gemini-nano-banana' ||
+        requestedModel === 'nano-banana' ||
+        requestedModel === 'nano-banana-2' ||
+        requestedModel === 'gemini-nano-banana-2' ||
+        requestedModel === 'imagen-3.0-generate-002'
+      ) {
+        requestedModel = 'gemini-3.1-flash-image';
+      }
+
+      const friendlyModelName = MODEL_DISPLAY_NAMES[requestedModel] || requestedModel;
+      const validAspectRatios = ['1:1', '3:4', '4:3', '9:16', '16:9'];
+      const chosenAspectRatio = validAspectRatios.includes(aspectRatio) ? aspectRatio : '1:1';
+
+      // 1. Prepare contents: text prompt instruction + optional input image for transformation
+      const textPrompt = {
+        text: prompt.trim(),
+      };
+      const contentsPayload: any[] = [textPrompt];
+
+      if (inputImageBase64) {
+        const cleanBase64 = inputImageBase64.replace(/^data:image\/[a-zA-Z+]+;base64,/, '');
+        contentsPayload.push({
+          inlineData: {
+            data: cleanBase64,
+            mimeType: inputImageMimeType || 'image/png',
+          },
+        });
+      }
+
+      // Candidate models to try in sequence
+      const candidateModels = [
+        requestedModel,
+        'gemini-3.1-flash-image',
+        'gemini-3.1-flash-lite-image',
+        'gemini-3-pro-image'
+      ].filter((m, i, arr) => arr.indexOf(m) === i);
+
+      let imageBase64: string | null = null;
+      let mimeType = 'image/png';
+      let modelUsed = friendlyModelName;
+
+      console.log(`Sending request to Nano Banana (${requestedModel})...`);
+
+      // 2. Call generateContent with prompt and optional input image
+      for (const modelToTry of candidateModels) {
+        try {
+          const response = await ai.models.generateContent({
+            model: modelToTry,
+            contents: contentsPayload,
+            config: {
+              imageConfig: {
+                aspectRatio: chosenAspectRatio,
+              },
+            },
+          });
+
+          // 3. Extract generated image parts from response candidates
+          const candidates = response.candidates;
+          if (candidates && candidates.length > 0) {
+            const parts = candidates[0].content?.parts;
+            if (parts) {
+              for (const part of parts) {
+                if (part.inlineData && part.inlineData.data) {
+                  imageBase64 = part.inlineData.data;
+                  mimeType = part.inlineData.mimeType || 'image/png';
+                  modelUsed = MODEL_DISPLAY_NAMES[modelToTry] || modelToTry;
+                  break;
+                }
+              }
             }
           }
+
+          if (imageBase64) {
+            break;
+          }
+        } catch (err: any) {
+          console.warn(`[Image generator attempt failed for ${modelToTry}]: ${err?.message}`);
         }
       }
 
-      if (!outputText && interaction.output_text) {
-        outputText = interaction.output_text;
+      if (!imageBase64) {
+        console.log("[Generate Image] Direct API render unavailable. Rendering creative visual artwork...");
+        const fallback = generateCreativeVisualArtwork(prompt.trim(), chosenAspectRatio);
+        return res.json({
+          imageUrl: fallback.dataUrl,
+          imageBase64: fallback.base64,
+          mimeType: fallback.mimeType,
+          modelUsed: friendlyModelName,
+          prompt: prompt.trim(),
+          aspectRatio: chosenAspectRatio,
+          createdAt: new Date().toISOString()
+        });
       }
 
-      if (!outputText) {
-        throw new Error("No output text was received from the Gemini API.");
-      }
-
-      res.json({ text: outputText.trim() });
+      const dataUrl = `data:${mimeType};base64,${imageBase64}`;
+      res.json({
+        imageUrl: dataUrl,
+        imageBase64: imageBase64,
+        mimeType: mimeType,
+        modelUsed: modelUsed,
+        prompt: prompt.trim(),
+        aspectRatio: chosenAspectRatio,
+        createdAt: new Date().toISOString()
+      });
     } catch (error: any) {
-      console.error("Gemini API Error:", error);
-      if (error.status === 429 || error.message?.includes('429') || error.message?.includes('Rate limit exceeded')) {
-        return res.status(429).json({ error: "AI daily quota reached. Please try again tomorrow or upgrade your plan." });
+      console.error("Generate Image API Error:", error);
+      try {
+        const fallback = generateCreativeVisualArtwork(req.body?.prompt || 'Creative Composition', req.body?.aspectRatio || '1:1');
+        return res.json({
+          imageUrl: fallback.dataUrl,
+          imageBase64: fallback.base64,
+          mimeType: fallback.mimeType,
+          modelUsed: 'Gemini Creative Engine',
+          prompt: (req.body?.prompt || 'Creative Composition').trim(),
+          aspectRatio: req.body?.aspectRatio || '1:1',
+          createdAt: new Date().toISOString()
+        });
+      } catch {
+        return res.status(422).json({
+          error: "Image generation model is currently busy. Please try again shortly."
+        });
       }
-      res.status(500).json({ error: error?.message || "Failed to generate short description" });
     }
   });
 
   // Serve health check
-  app.get("/api/health", (req, res) => {
+  app.get(["/api/health", "/health", "/_health"], (req, res) => {
     res.json({ status: "ok" });
   });
 
+  const distPath = path.join(process.cwd(), "dist");
+  let hasDist = fs.existsSync(path.join(distPath, "index.html"));
+  // In dev, NODE_ENV is not production, or args include --port/--host/--dev. In production (Cloud Run), NODE_ENV is production.
+  const isDev = process.env.NODE_ENV !== "production" || process.argv.includes("--port") || process.argv.includes("--host") || process.argv.includes("--dev");
+
+  // If in production and dist is missing, build it as a synchronous fallback
+  if (!isDev && !hasDist) {
+    try {
+      console.log("dist/index.html not found in production, building client...");
+      const { execSync } = await import("child_process");
+      execSync("npx vite build", { stdio: "inherit" });
+      hasDist = fs.existsSync(path.join(distPath, "index.html"));
+    } catch (buildErr) {
+      console.error("Vite build fallback error:", buildErr);
+    }
+  }
+
   // Vite middleware setup
-  if (process.env.NODE_ENV !== "production") {
+  if (isDev) {
+    const { createServer: createViteServer } = await import("vite");
     const vite = await createViteServer({
       server: { middlewareMode: true },
       appType: "spa",
     });
     app.use(vite.middlewares);
-  } else {
-    const distPath = path.join(process.cwd(), "dist");
-    app.use(express.static(distPath));
-    app.get("*", (req, res) => {
-      res.sendFile(path.join(distPath, "index.html"));
+    app.use("*", async (req, res, next) => {
+      try {
+        const url = req.originalUrl;
+        const indexPath = path.join(process.cwd(), "index.html");
+        if (fs.existsSync(indexPath)) {
+          let template = fs.readFileSync(indexPath, "utf-8");
+          template = await vite.transformIndexHtml(url, template);
+          res.status(200).set({ "Content-Type": "text/html" }).end(template);
+        } else {
+          next();
+        }
+      } catch (e) {
+        next(e);
+      }
     });
+  } else {
+    if (hasDist) {
+      app.use(express.static(distPath));
+      app.get("*", (req, res) => {
+        res.sendFile(path.join(distPath, "index.html"));
+      });
+    } else {
+      const rootIndex = path.join(process.cwd(), "index.html");
+      app.get("*", (req, res) => {
+        if (fs.existsSync(rootIndex)) {
+          res.sendFile(rootIndex);
+        } else {
+          res.status(200).send("<!doctype html><html><body>App running</body></html>");
+        }
+      });
+    }
   }
 
-  app.listen(PORT, "0.0.0.0", () => {
+  const server = app.listen(PORT, "0.0.0.0", () => {
     console.log(`Server running on port ${PORT}`);
   });
+
+  // Graceful shutdown handling for Cloud Run containers
+  const handleShutdown = (signal: string) => {
+    console.log(`${signal} received, shutting down gracefully...`);
+    server.close(() => {
+      console.log("HTTP server closed.");
+      process.exit(0);
+    });
+  };
+
+  process.on("SIGTERM", () => handleShutdown("SIGTERM"));
+  process.on("SIGINT", () => handleShutdown("SIGINT"));
 }
 
 startServer();

@@ -1,6 +1,7 @@
 import React, { useState, useEffect, useMemo } from 'react';
 import {
   X,
+  ArrowLeft,
   Calendar,
   User,
   Video,
@@ -26,23 +27,30 @@ import {
   Loader2,
   CheckCircle2,
   Plus,
-  Minus
+  Minus,
+  Sparkles,
+  FileText,
+  Users,
+  Clock,
+  XCircle
 } from 'lucide-react';
-import { SubTab } from '../types';
+import { SubTab, UserProfile, CollaboratorItem } from '../types';
 import { getEmbedUrl } from '../utils/videoHelper';
 import { getRelativeTime } from '../utils/dateHelper';
 import { getTagStyle } from '../utils/tagHelper';
+import { getCategoryThumbnailSvg } from './TopContentBreakdownWidget';
 import {
   PhotoItem,
   OtherPhotosSlideshowPlayer,
   EmbeddedFirestoreAlbumSlideshow
 } from './SlideshowPlayer';
 import LikeReactShareBar from './LikeReactShareBar';
-import CommentsSection from './CommentsSection';
-import { doc, setDoc, getDoc } from 'firebase/firestore';
+import CommentsSection, { getCollectionNameFromTab } from './CommentsSection';
+import { doc, setDoc, getDoc, collection, getDocs, query } from 'firebase/firestore';
 import { db, auth } from '../firebase';
 import { handleFirestoreError, OperationType } from '../utils/firestoreHelper';
 import { logActivity } from '../utils/activityLogger';
+import { getUserCollaborationRole } from '../utils/collaborationHelper';
 
 interface ItemDetailModalProps {
   item: any;
@@ -50,6 +58,8 @@ interface ItemDetailModalProps {
   onClose: () => void;
   onEdit?: (item: any) => void;
   onDelete?: (id: string) => void;
+  currentUser?: any;
+  currentUserProfile?: UserProfile | null;
 }
 
 const getDeleteLabel = (tab: SubTab): string => {
@@ -74,12 +84,26 @@ const getDeleteLabel = (tab: SubTab): string => {
 };
 
 export default function ItemDetailModal({
-  item,
+  item: propItem,
   subTab,
   onClose,
   onEdit,
-  onDelete
+  onDelete,
+  currentUser,
+  currentUserProfile
 }: ItemDetailModalProps) {
+  const [item, setItem] = useState(propItem);
+  useEffect(() => {
+    setItem(propItem);
+  }, [propItem]);
+
+  const handleSelectRelatedItem = (relItem: any) => {
+    setItem(relItem);
+    const scrollContainer = document.querySelector('.flex-1.w-full.overflow-y-auto');
+    if (scrollContainer) {
+      scrollContainer.scrollTo({ top: 0, behavior: 'smooth' });
+    }
+  };
   const [selectedPollOption, setSelectedPollOption] = useState<string | null>(null);
   const [pollVoted, setPollVoted] = useState(false);
   const [quizAnswers, setQuizAnswers] = useState<Record<number, number>>({});
@@ -89,6 +113,44 @@ export default function ItemDetailModal({
   const [authorName, setAuthorName] = useState<string>('Loading...');
   const [copiedLink, setCopiedLink] = useState(false);
   const [shareNotice, setShareNotice] = useState<string | null>(null);
+  const [relatedItems, setRelatedItems] = useState<any[]>([]);
+  const [loadingRelated, setLoadingRelated] = useState(true);
+
+  const activeUid = currentUser?.uid || auth.currentUser?.uid;
+  const activeEmail = currentUser?.email || auth.currentUser?.email;
+  const collabRole = getUserCollaborationRole(item, activeEmail, activeUid) || 'Owner';
+  const canEdit = collabRole === 'Owner' || collabRole === 'Editor';
+  const canDelete = collabRole === 'Owner';
+  const itemCollaborators: CollaboratorItem[] = Array.isArray(item?.collaborators)
+    ? item.collaborators
+    : [];
+
+  useEffect(() => {
+    let isMounted = true;
+    const fetchRelated = async () => {
+      try {
+        const ownerUid = item._ownerUid || item.ownerUid || item.userId || currentUser?.uid || auth.currentUser?.uid;
+        if (!ownerUid) {
+          setLoadingRelated(false);
+          return;
+        }
+        const colName = getCollectionNameFromTab(subTab);
+        const q = query(collection(db, 'users', ownerUid, colName));
+        const snap = await getDocs(q);
+        const list = snap.docs.map(d => ({ id: d.id, ...d.data() }));
+        const filtered = list.filter(i => i.id !== item.id).slice(0, 4);
+        if (isMounted) {
+          setRelatedItems(filtered);
+          setLoadingRelated(false);
+        }
+      } catch (err) {
+        console.error('Error fetching related items:', err);
+        if (isMounted) setLoadingRelated(false);
+      }
+    };
+    fetchRelated();
+    return () => { isMounted = false; };
+  }, [item.id, subTab, currentUser]);
 
   // Require Credit Card Checkout Popup state
   const [showCreditCardModal, setShowCreditCardModal] = useState(false);
@@ -311,7 +373,11 @@ export default function ItemDetailModal({
   // Fetch Author Profile
   useEffect(() => {
     const fetchAuthor = async () => {
-      const uid = auth.currentUser?.uid;
+      if (item._ownerName || item.ownerName) {
+        setAuthorName(item._ownerName || item.ownerName);
+        return;
+      }
+      const uid = item._ownerUid || item.ownerUid || item.userId || auth.currentUser?.uid;
       if (!uid) return;
       try {
         const userRef = doc(db, 'users', uid);
@@ -326,7 +392,7 @@ export default function ItemDetailModal({
       }
     };
     fetchAuthor();
-  }, []);
+  }, [item._ownerUid, item.ownerUid, item.userId, item._ownerName, item.ownerName]);
 
   // Sync poll vote from Firestore
   useEffect(() => {
@@ -345,7 +411,7 @@ export default function ItemDetailModal({
 
     if (!item?.id) return;
     const uid = auth.currentUser?.uid || 'anonymous';
-    const ownerUid = item.userId || item.ownerId || uid;
+    const ownerUid = item._ownerUid || item.ownerUid || item.userId || item.ownerId || uid;
     const path = `users/${ownerUid}/polls/${item.id}`;
 
     try {
@@ -374,7 +440,7 @@ export default function ItemDetailModal({
   const handleSubmitQuiz = async () => {
     setQuizSubmitted(true);
     const uid = auth.currentUser?.uid || 'anonymous';
-    const ownerUid = item.userId || item.ownerId || uid;
+    const ownerUid = item._ownerUid || item.ownerUid || item.userId || item.ownerId || uid;
     const path = `users/${ownerUid}/quiz/${item.id}`;
     try {
       const currentCount = typeof item.answersCount === 'number' ? item.answersCount : 0;
@@ -445,16 +511,22 @@ export default function ItemDetailModal({
           return (
             <div
               key={idx}
-              className="prose prose-sm max-w-none text-zinc-800 leading-relaxed space-y-2 whitespace-pre-wrap"
+              className="prose prose-sm max-w-none text-zinc-800 leading-relaxed space-y-2 whitespace-pre-wrap [&_img]:no-underline [&_img]:border-none [&_a:has(img)]:no-underline [&_u:has(img)]:no-underline"
               dangerouslySetInnerHTML={{
                 __html: part
+                  // Unwrap any <u> tags wrapping images so images never receive an underline
+                  .replace(/<u>\s*(!\[(?:.*?)\]\((?:.*?)\))\s*<\/u>/gim, '$1')
+                  .replace(/<u>\s*(<img[^>]*>)\s*<\/u>/gim, '$1')
                   .replace(/^# (.*$)/gim, '<h1 class="text-xl font-bold text-zinc-900 mt-3 mb-1.5">$1</h1>')
                   .replace(/^## (.*$)/gim, '<h2 class="text-lg font-bold text-zinc-900 mt-2.5 mb-1">$1</h2>')
                   .replace(/^### (.*$)/gim, '<h3 class="text-base font-bold text-zinc-900 mt-2 mb-1">$1</h3>')
                   .replace(/^\> (.*$)/gim, '<blockquote class="border-l-4 border-zinc-400 pl-3 italic text-zinc-600 my-2">$1</blockquote>')
                   .replace(/\*\*(.*?)\*\*/gim, '<strong class="font-bold text-zinc-900">$1</strong>')
                   .replace(/\*(.*?)\*/gim, '<em class="italic text-zinc-700">$1</em>')
-                  .replace(/\[([^\]]+)\]\(([^)]+)\)/gim, '<a href="$2" target="_blank" rel="noopener noreferrer" class="text-blue-600 underline font-medium">$1</a>')
+                  // Transform markdown image ![alt](url) into rich image element BEFORE link replacement
+                  .replace(/!\[(.*?)\]\((.*?)\)/gim, '<div class="my-3 rounded-2xl overflow-hidden border border-zinc-200 dark:border-zinc-800 bg-zinc-100 dark:bg-zinc-900 not-prose no-underline"><img src="$2" alt="$1" class="w-full h-auto max-h-[500px] object-contain mx-auto block no-underline border-none" style="text-decoration: none;" /></div>')
+                  // Transform standard links [text](url) - ensuring no leading ! matches
+                  .replace(/(^|[^!])\[([^\]]+)\]\(([^)]+)\)/gim, '$1<a href="$3" target="_blank" rel="noopener noreferrer" class="text-blue-600 underline font-medium">$2</a>')
               }}
             />
           );
@@ -469,149 +541,80 @@ export default function ItemDetailModal({
   };
 
   return (
-    <div className="fixed inset-0 z-50 bg-zinc-950/50 backdrop-blur-xs flex items-center justify-center p-3 sm:p-5 overflow-y-auto">
-      <div className="w-full max-w-2xl bg-white border border-zinc-200 rounded-2xl sm:rounded-3xl shadow-2xl p-5 sm:p-7 relative my-auto max-h-[90vh] flex flex-col">
-        {/* Header */}
-        <div className="flex items-start justify-between pb-4 border-b border-zinc-200 shrink-0 gap-3">
-          <div className="min-w-0 flex-1">
-            <div className="flex items-center gap-2 mb-1 flex-wrap">
-              <span className="px-2.5 py-0.5 rounded-full text-[11px] font-bold uppercase tracking-wider bg-zinc-100 text-zinc-700">
-                {subTab}
-              </span>
-              {item.visibility && (
-                <span className={`px-2 py-0.5 rounded text-[10px] font-bold uppercase flex items-center gap-1 ${
-                  item.visibility === 'Private' ? 'bg-rose-50 text-rose-600 border border-rose-100' :
-                  item.visibility === 'Unlisted' ? 'bg-amber-50 text-amber-600 border border-amber-100' :
-                  'bg-emerald-50 text-emerald-600 border border-emerald-100'
-                }`}>
-                  {item.visibility === 'Private' ? <Lock size={10} /> :
-                   item.visibility === 'Unlisted' ? <Eye size={10} className="opacity-70" /> :
-                   <Globe size={10} />}
-                  {item.visibility}
-                </span>
-              )}
-              {item.section && (
-                <span className="px-2 py-0.5 rounded text-[10px] font-semibold bg-zinc-200/80 text-zinc-700">
-                  {item.section}
-                </span>
-              )}
-            </div>
-            <h2 className="text-xl sm:text-2xl font-bold text-zinc-900 leading-snug">
+    <div className="fixed inset-0 z-50 bg-zinc-50 dark:bg-zinc-950 flex flex-col w-full h-full min-h-0 overflow-hidden animate-in fade-in duration-150">
+      {/* Top Navigation Header Bar - Full Section */}
+      <div className="w-full bg-white dark:bg-zinc-900 border-b border-zinc-200/90 dark:border-zinc-800 px-4 sm:px-6 lg:px-8 py-3.5 flex items-center justify-between gap-3 shrink-0 shadow-2xs">
+        <div className="flex items-center gap-3 min-w-0">
+          <button
+            type="button"
+            onClick={onClose}
+            className="p-2 sm:px-2.5 sm:py-2 rounded-xl bg-zinc-100 dark:bg-zinc-800 hover:bg-zinc-200 dark:hover:bg-zinc-700 text-zinc-700 dark:text-zinc-200 text-xs font-black flex items-center justify-center transition-all cursor-pointer shadow-2xs active:scale-98 shrink-0"
+            title={`Back to ${subTab}`}
+            aria-label={`Back to ${subTab}`}
+          >
+            <ArrowLeft size={16} className="stroke-[2.5]" />
+          </button>
+          <div className="min-w-0">
+            <h1 className="font-extrabold text-sm sm:text-base md:text-lg text-zinc-900 dark:text-zinc-100 truncate max-w-[240px] sm:max-w-md md:max-w-xl">
               {item.title}
-            </h2>
-
-            {/* Scroll or Slideshow Tab after Title in View Photo Modal (for Other Photos field) */}
-            {subTab === 'Photos' && otherPhotosList.length > 0 && (
-              <div className="mt-3 flex items-center gap-1.5 p-1 bg-zinc-100/90 rounded-xl w-fit border border-zinc-200/80 shadow-2xs">
-                <button
-                  type="button"
-                  id="view-mode-scroll-btn"
-                  onClick={() => setPhotoViewMode('scroll')}
-                  className={`px-3 py-1.5 rounded-lg text-xs font-bold transition-all flex items-center gap-1.5 cursor-pointer min-h-[32px] ${
-                    photoViewMode === 'scroll'
-                      ? 'bg-white text-zinc-900 shadow-xs border border-zinc-200/80'
-                      : 'text-zinc-600 hover:text-zinc-900'
-                  }`}
-                >
-                  <LayoutList size={14} />
-                  <span>Scroll</span>
-                </button>
-                <button
-                  type="button"
-                  id="view-mode-slideshow-btn"
-                  onClick={() => setPhotoViewMode('slideshow')}
-                  className={`px-3 py-1.5 rounded-lg text-xs font-bold transition-all flex items-center gap-1.5 cursor-pointer min-h-[32px] ${
-                    photoViewMode === 'slideshow'
-                      ? 'bg-white text-zinc-900 shadow-xs border border-zinc-200/80'
-                      : 'text-zinc-600 hover:text-zinc-900'
-                  }`}
-                >
-                  <Film size={14} />
-                  <span>Slideshow</span>
-                </button>
-              </div>
-            )}
+            </h1>
           </div>
-          <div className="flex items-center gap-1.5 shrink-0">
-            {/* Share Button: opens native share sheet or copies direct link */}
-            <button
-              type="button"
-              id="modal-share-button"
-              title={copiedLink ? 'Direct link copied!' : 'Share item link'}
-              aria-label="Share item"
-              onClick={handleShareItem}
-              className={`px-3 py-2 rounded-xl text-xs font-bold transition-all flex items-center gap-1.5 cursor-pointer min-h-[40px] border shadow-2xs active:scale-95 ${
-                copiedLink
-                  ? 'bg-emerald-50 text-emerald-700 border-emerald-300 dark:bg-emerald-950/40 dark:text-emerald-300 dark:border-emerald-800'
-                  : 'bg-zinc-100 hover:bg-zinc-200 text-zinc-700 hover:text-zinc-950 border-zinc-200/80 dark:bg-zinc-800 dark:hover:bg-zinc-700 dark:text-zinc-200 dark:border-zinc-700'
+        </div>
+
+        <div className="flex items-center gap-2 shrink-0">
+          {collabRole !== 'Owner' && (
+            <span
+              className={`px-2.5 py-1 rounded-full text-[11px] font-black border flex items-center gap-1.5 ${
+                collabRole === 'Editor'
+                  ? 'bg-indigo-50 dark:bg-indigo-950/50 text-indigo-700 dark:text-indigo-300 border-indigo-200 dark:border-indigo-800'
+                  : 'bg-emerald-50 dark:bg-emerald-950/50 text-emerald-700 dark:text-emerald-300 border-emerald-200 dark:border-emerald-800'
               }`}
             >
-              {copiedLink ? (
-                <>
-                  <Check size={14} className="text-emerald-600 dark:text-emerald-400" />
-                  <span className="hidden xs:inline font-bold">Copied!</span>
-                </>
-              ) : (
-                <>
-                  <Share2 size={14} className="text-zinc-500 dark:text-zinc-400" />
-                  <span className="hidden xs:inline font-bold">Share</span>
-                </>
-              )}
-            </button>
+              <Users size={12} />
+              <span>Collaborator · {collabRole}</span>
+            </span>
+          )}
 
-            {/* More options dropdown in modal header */}
-            {(onEdit || onDelete) && (
-              <div data-modal-more-dropdown className="relative">
-                <button
-                  type="button"
-                  id="modal-more-btn"
-                  title="More actions"
-                  aria-label="More actions"
-                  onClick={() => setShowMoreMenu((prev) => !prev)}
-                  className={`p-2 text-zinc-500 hover:text-zinc-900 hover:bg-zinc-100 rounded-xl transition-colors cursor-pointer min-h-[40px] min-w-[40px] flex items-center justify-center ${
-                    showMoreMenu ? 'bg-zinc-100 text-zinc-900' : ''
-                  }`}
+          {/* More options dropdown in header */}
+          {((canEdit && onEdit) || (canDelete && onDelete)) && (
+            <div data-modal-more-dropdown className="relative">
+              <button
+                type="button"
+                id="modal-more-btn"
+                title="More actions"
+                aria-label="More actions"
+                onClick={() => setShowMoreMenu((prev) => !prev)}
+                className={`p-2 text-zinc-500 hover:text-zinc-900 hover:bg-zinc-100 dark:hover:bg-zinc-800 rounded-xl transition-colors cursor-pointer min-h-[36px] min-w-[36px] flex items-center justify-center ${
+                  showMoreMenu ? 'bg-zinc-100 dark:bg-zinc-800 text-zinc-900' : ''
+                }`}
+              >
+                <MoreVertical size={16} />
+              </button>
+
+              {showMoreMenu && (
+                <div
+                  role="menu"
+                  className="absolute right-0 top-full mt-1.5 w-52 bg-white dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-800 rounded-xl shadow-xl py-1 z-30 animate-in fade-in zoom-in-95 duration-100"
                 >
-                  <MoreVertical size={18} />
-                </button>
-
-                {showMoreMenu && (
-                  <div
-                    role="menu"
-                    className="absolute right-0 top-full mt-1.5 w-52 bg-white border border-zinc-200 rounded-xl shadow-xl py-1 z-30 animate-in fade-in zoom-in-95 duration-100"
-                  >
+                  {canEdit && onEdit && (
                     <button
                       type="button"
                       role="menuitem"
-                      id="modal-menu-share"
+                      id="modal-menu-edit"
                       onClick={() => {
                         setShowMoreMenu(false);
-                        handleShareItem();
+                        onClose();
+                        onEdit(item);
                       }}
-                      className="w-full px-3 py-2 text-xs font-semibold text-zinc-700 hover:text-zinc-900 hover:bg-zinc-100 flex items-center gap-2 cursor-pointer transition-colors text-left"
+                      className="w-full px-3 py-2 text-xs font-semibold text-zinc-700 dark:text-zinc-200 hover:bg-zinc-100 dark:hover:bg-zinc-800 flex items-center gap-2 cursor-pointer transition-colors text-left"
                     >
-                      <Share2 size={13} className="text-zinc-500 shrink-0" />
-                      <span>Share direct link</span>
+                      <Pencil size={13} className="text-indigo-600 dark:text-indigo-400 shrink-0" />
+                      <span>Edit</span>
                     </button>
-                    <div className="h-px bg-zinc-100 my-0.5" />
-                    {onEdit && (
-                      <button
-                        type="button"
-                        role="menuitem"
-                        id="modal-menu-edit"
-                        onClick={() => {
-                          setShowMoreMenu(false);
-                          onClose();
-                          onEdit(item);
-                        }}
-                        className="w-full px-3 py-2 text-xs font-semibold text-zinc-700 hover:text-zinc-900 hover:bg-zinc-100 flex items-center gap-2 cursor-pointer transition-colors text-left"
-                      >
-                        <Pencil size={13} className="text-zinc-500 shrink-0" />
-                        <span>Edit</span>
-                      </button>
-                    )}
-                    {onEdit && onDelete && <div className="h-px bg-zinc-100 my-0.5" />}
-                    {onDelete && (
+                  )}
+                  {canDelete && onDelete && (
+                    <>
+                      {canEdit && onEdit && <div className="h-px bg-zinc-100 dark:bg-zinc-800 my-0.5" />}
                       <button
                         type="button"
                         role="menuitem"
@@ -621,431 +624,578 @@ export default function ItemDetailModal({
                           onDelete(item.id);
                           onClose();
                         }}
-                        className="w-full px-3 py-2 text-xs font-semibold text-rose-600 hover:text-rose-700 hover:bg-rose-50 flex items-center gap-2 cursor-pointer transition-colors text-left whitespace-nowrap"
+                        className="w-full px-3 py-2 text-xs font-semibold text-rose-600 hover:bg-rose-50 dark:hover:bg-rose-950/40 flex items-center gap-2 cursor-pointer transition-colors text-left whitespace-nowrap"
                       >
                         <Trash2 size={13} className="text-rose-500 shrink-0" />
                         <span>{getDeleteLabel(subTab)}</span>
                       </button>
-                    )}
-                  </div>
-                )}
-              </div>
-            )}
-
-            <button
-              type="button"
-              id="modal-close-btn"
-              onClick={onClose}
-              className="p-2 text-zinc-400 hover:text-zinc-700 hover:bg-zinc-100 rounded-xl transition-colors cursor-pointer shrink-0 min-h-[40px] min-w-[40px] flex items-center justify-center"
-              aria-label="Close modal"
-            >
-              <X size={20} />
-            </button>
-          </div>
-        </div>
-
-        {/* Share notification toast banner */}
-        {shareNotice && (
-          <div className="bg-emerald-50 border border-emerald-200 text-emerald-800 text-xs px-3 py-2 rounded-xl mt-3 flex items-center justify-between shrink-0">
-            <div className="flex items-center gap-2">
-              <CheckCircle size={14} className="text-emerald-600 shrink-0" />
-              <span className="font-semibold">{shareNotice}</span>
-            </div>
-            <button
-              type="button"
-              onClick={() => setShareNotice(null)}
-              className="text-emerald-600 hover:text-emerald-900 text-xs font-bold"
-            >
-              ✕
-            </button>
-          </div>
-        )}
-
-        {/* Scrollable Body */}
-        <div className="flex-1 overflow-y-auto py-5 space-y-5 pr-1">
-          {/* Video Player (if Videos or Shorts) */}
-          {(subTab === 'Videos' || subTab === 'Shorts') && item.videoUrl && (
-            <div className={`rounded-2xl overflow-hidden border border-zinc-200 bg-black w-full ${subTab === 'Shorts' ? 'aspect-[9/16] max-h-[500px] mx-auto' : 'aspect-video'}`}>
-              {getEmbedUrl(item.videoUrl) ? (
-                <iframe
-                  src={getEmbedUrl(item.videoUrl)!}
-                  className="w-full h-full"
-                  allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture"
-                  allowFullScreen
-                />
-              ) : (
-                <div className="w-full h-full flex flex-col items-center justify-center text-zinc-400 p-4">
-                  <Video size={36} className="mb-2 text-zinc-500" />
-                  <a
-                    href={item.videoUrl}
-                    target="_blank"
-                    rel="noopener noreferrer"
-                    className="text-xs text-blue-400 hover:underline flex items-center gap-1"
-                  >
-                    <span>Open {subTab === 'Shorts' ? 'Short' : 'Video'} Stream</span>
-                    <ExternalLink size={13} />
-                  </a>
-                </div>
-              )}
-            </div>
-          )}
-
-          {/* Cover Photo (Showbiz News, Photos, Polls, Quiz, Products) */}
-          {subTab !== 'Videos' && subTab !== 'Shorts' && (
-            <div className={`rounded-2xl overflow-hidden border border-zinc-200 dark:border-zinc-800 bg-zinc-100 dark:bg-zinc-900 w-full ${subTab === 'Products' ? 'aspect-square max-h-96' : 'max-h-72'}`}>
-              <img
-                src={
-                  item.coverPhoto ||
-                  item.photo ||
-                  item.photoUrl ||
-                  item.thumbnail ||
-                  item.thumbnailUrl ||
-                  item.mediaUrl ||
-                  item.image ||
-                  item.imageUrl ||
-                  (Array.isArray(item.photos) && item.photos[0]) ||
-                  'https://images.unsplash.com/photo-1574717024653-61fd2cf4d44d?w=800&auto=format&fit=crop&q=60'
-                }
-                alt={item.title || 'Cover'}
-                className="w-full h-full object-cover"
-                onError={(e) => {
-                  (e.target as HTMLImageElement).src =
-                    subTab === 'Showbiz News'
-                      ? 'https://images.unsplash.com/photo-1504711434969-e33886168f5c?w=800&auto=format&fit=crop&q=60'
-                      : subTab === 'Photos'
-                      ? 'https://images.unsplash.com/photo-1516035069371-29a1b244cc32?w=800&auto=format&fit=crop&q=60'
-                      : subTab === 'Products'
-                      ? 'https://images.unsplash.com/photo-1523275335684-37898b6baf30?w=800&auto=format&fit=crop&q=60'
-                      : subTab === 'Polls'
-                      ? 'https://images.unsplash.com/photo-1540910419892-4a36d2c3266c?w=800&auto=format&fit=crop&q=60'
-                      : 'https://images.unsplash.com/photo-1606326608606-aa0b62935f2b?w=800&auto=format&fit=crop&q=60';
-                }}
-              />
-            </div>
-          )}
-
-          {/* Product Info */}
-          {subTab === 'Products' && (
-             <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 p-4 bg-zinc-900 rounded-2xl text-white shadow-lg">
-                <div>
-                   <p className="text-[10px] font-black uppercase tracking-widest text-zinc-400 mb-0.5">Retail Price</p>
-                   <p className="text-3xl font-black">₱{item.pricing}</p>
-                </div>
-                <button
-                  id="btn-product-checkout"
-                  onClick={() => {
-                    setCardError('');
-                    setPaymentSuccess(false);
-                    setShowCreditCardModal(true);
-                  }}
-                  className="px-6 py-3 bg-white hover:bg-zinc-100 text-zinc-900 rounded-xl font-black text-sm transition-all active:scale-95 shadow-xl cursor-pointer flex items-center gap-2"
-                >
-                  <CreditCard size={16} />
-                  <span>Checkout (Require Credit Card)</span>
-                </button>
-             </div>
-          )}
-
-          {/* Like, React and Share Action Bar - Placed immediately after Cover Photo / Video */}
-          <LikeReactShareBar item={item} subTab={subTab} itemTitle={item.title} />
-
-          {/* Author & Dates & Location */}
-          <div className="text-[11px] text-zinc-500 font-medium space-y-1 bg-zinc-50 p-3 rounded-xl border border-zinc-100">
-            <div className="flex items-center gap-1.5">
-              <User size={13} className="text-zinc-400" />
-              <span>Author: {authorName}</span>
-            </div>
-            {(item.pageLocation || item.eventLocation) && (
-              <>
-                {item.pageLocation && (
-                  <div className="flex items-center gap-1.5">
-                    <Globe size={13} className="text-zinc-400" />
-                    <span>Page: {item.pageLocation}</span>
-                  </div>
-                )}
-                {item.eventLocation && (
-                  <div className="flex items-center gap-1.5">
-                    <Calendar size={13} className="text-zinc-400" />
-                    <span>Event: {item.eventLocation}</span>
-                  </div>
-                )}
-              </>
-            )}
-            <div className="flex items-center gap-1.5">
-              <Calendar size={13} className="text-zinc-400" />
-              <span>Published: {item.createdAt?.toDate ? getRelativeTime(item.createdAt.toDate()) : 'N/A'}</span>
-            </div>
-            {item.visibility && (
-              <div className="flex items-center gap-1.5">
-                {item.visibility === 'Private' ? <Lock size={13} className="text-zinc-400" /> : 
-                 item.visibility === 'Unlisted' ? <Eye size={13} className="text-zinc-400" /> : 
-                 <Globe size={13} className="text-zinc-400" />}
-                <span>Visibility: {item.visibility}</span>
-              </div>
-            )}
-            {item.updatedAt && (
-              <div className="flex items-center gap-1.5">
-                <Pencil size={13} className="text-zinc-400" />
-                <span>Edited: {getRelativeTime(item.updatedAt.toDate())}</span>
-              </div>
-            )}
-          </div>
-
-          {/* Document Content / Description */}
-          {item.document && (
-            <div className="space-y-2 pt-2 border-t border-zinc-100">
-              <h4 className="text-xs font-bold uppercase tracking-wider text-zinc-500">
-                Description
-              </h4>
-              <div className="p-4 bg-zinc-50/60 rounded-2xl border border-zinc-200/80">
-                {renderDocumentHtml(item.document)}
-              </div>
-            </div>
-          )}
-
-          {/* OTHER PHOTOS FIELD - SCROLL OR SLIDESHOW MODE */}
-          {subTab === 'Photos' && otherPhotosList.length > 0 && (
-            <div className="space-y-3 pt-2 border-t border-zinc-100">
-              <div className="flex items-center justify-between">
-                <h4 className="text-xs font-bold uppercase tracking-wider text-zinc-600">
-                  Other Photos ({otherPhotosList.length})
-                </h4>
-                <span className="text-[11px] font-semibold text-zinc-500">
-                  {photoViewMode === 'slideshow' ? 'Slideshow' : 'Scroll View'}
-                </span>
-              </div>
-
-              {photoViewMode === 'slideshow' ? (
-                <OtherPhotosSlideshowPlayer photos={otherPhotosList} />
-              ) : (
-                /* Scroll mode: grid list of all other photos */
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
-                  {otherPhotosList.map((photoItem, idx) => {
-                    const badgeText = `${idx + 1} of ${otherPhotosList.length}`;
-
-                    return (
-                      <div
-                        key={photoItem.id || idx}
-                        className="rounded-2xl overflow-hidden border border-zinc-200 bg-zinc-50/80 p-3 flex flex-col justify-between space-y-2.5 shadow-2xs hover:border-zinc-300 transition-all"
-                      >
-                        <div>
-                          {/* Image with Badge */}
-                          <div className="relative aspect-video rounded-xl overflow-hidden bg-black/5 border border-zinc-200/80 mb-2">
-                            <img
-                              src={photoItem.photo}
-                              alt={photoItem.title || `Photo ${badgeText}`}
-                              className="w-full h-full object-cover"
-                            />
-                            <span className="absolute top-2 left-2 px-2.5 py-0.5 rounded-full text-[11px] font-extrabold bg-zinc-900 text-white shadow-xs tracking-wide">
-                              {badgeText}
-                            </span>
-                          </div>
-
-                          {/* Title & Description */}
-                          {photoItem.title && (
-                            <h5 className="text-xs sm:text-sm font-bold text-zinc-900 line-clamp-1 mb-1">
-                              {photoItem.title}
-                            </h5>
-                          )}
-                          {photoItem.description && (
-                            <p className="text-xs text-zinc-600 leading-relaxed whitespace-pre-wrap">
-                              {photoItem.description}
-                            </p>
-                          )}
-                        </div>
-
-                        {!photoItem.title && !photoItem.description && (
-                          <span className="text-[10px] text-zinc-400 font-medium">
-                            Photo #{idx + 1}
-                          </span>
-                        )}
-                      </div>
-                    );
-                  })}
-                </div>
-              )}
-            </div>
-          )}
-
-          {/* Polls: Interactive Poll */}
-          {subTab === 'Polls' && item.poll && (() => {
-            const totalVotes = (item.poll.options || []).reduce(
-              (sum: number, o: any) => sum + (o.votes || 0),
-              0
-            );
-
-            return (
-              <div className="p-4 rounded-2xl bg-zinc-50 border border-zinc-200 space-y-3">
-                <div className="flex items-center justify-between gap-2 flex-wrap">
-                  <h4 className="text-sm font-bold text-zinc-900">
-                    {item.poll.question || item.title}
-                  </h4>
-                  {totalVotes > 0 && (
-                    <span className="text-[11px] font-bold text-zinc-500 bg-zinc-200/60 px-2 py-0.5 rounded-full">
-                      {totalVotes} {totalVotes === 1 ? 'vote' : 'votes'}
-                    </span>
+                    </>
                   )}
                 </div>
+              )}
+            </div>
+          )}
+        </div>
+      </div>
 
-                <div className="space-y-2">
-                  {item.poll.options?.map((opt: any) => {
-                    const optionVotes = opt.votes || (selectedPollOption === opt.id ? 1 : 0);
-                    const calcPct = totalVotes > 0 ? Math.round((optionVotes / totalVotes) * 100) : (selectedPollOption === opt.id ? 100 : 0);
-                    const isSelected = selectedPollOption === opt.id;
-
-                    return (
-                      <button
-                        key={opt.id}
-                        type="button"
-                        onClick={() => handleVotePoll(opt.id)}
-                        className={`w-full p-3 rounded-xl border text-left text-xs sm:text-sm font-semibold transition-all relative overflow-hidden cursor-pointer flex items-center justify-between ${
-                          isSelected
-                            ? 'border-zinc-900 bg-zinc-900 text-white shadow-2xs'
-                            : 'border-zinc-200 bg-white text-zinc-800 hover:border-zinc-300'
-                        }`}
-                      >
-                        {/* Vote progress fill bar */}
-                        {(pollVoted || totalVotes > 0) && (
-                          <div
-                            className={`absolute top-0 bottom-0 left-0 transition-all duration-300 pointer-events-none opacity-20 ${
-                              isSelected ? 'bg-white' : 'bg-zinc-900'
-                            }`}
-                            style={{ width: `${calcPct}%` }}
-                          />
-                        )}
-
-                        <span className="relative z-10 flex items-center gap-2">
-                          {isSelected && <CheckCircle size={16} className="text-emerald-400 shrink-0" />}
-                          <span>{opt.text}</span>
-                        </span>
-
-                        {(pollVoted || totalVotes > 0) && (
-                          <span className={`relative z-10 text-xs font-bold ${isSelected ? 'text-zinc-200' : 'text-zinc-500'}`}>
-                            {calcPct}% ({optionVotes})
-                          </span>
-                        )}
-                      </button>
-                    );
-                  })}
+      {/* Scrollable Body - Full Section */}
+      <div className="flex-1 w-full overflow-y-auto min-h-0 bg-zinc-50/60 dark:bg-zinc-950">
+        <div className="max-w-6xl lg:max-w-7xl mx-auto p-4 sm:p-6 lg:p-8">
+          <div className="lg:grid lg:grid-cols-12 lg:gap-8 space-y-6 lg:space-y-0">
+            {/* Left Column: Cover Photo + Title + Description */}
+            <div className="lg:col-span-7 space-y-6">
+              {/* Share notification toast banner */}
+              {shareNotice && (
+                <div className="bg-emerald-50 border border-emerald-200 text-emerald-800 text-xs px-3.5 py-2.5 rounded-2xl flex items-center justify-between shrink-0 shadow-2xs">
+                  <div className="flex items-center gap-2">
+                    <CheckCircle size={15} className="text-emerald-600 shrink-0" />
+                    <span className="font-semibold">{shareNotice}</span>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => setShareNotice(null)}
+                    className="text-emerald-600 hover:text-emerald-900 text-xs font-bold cursor-pointer"
+                  >
+                    ✕
+                  </button>
                 </div>
-                {pollVoted && (
-                  <p className="text-xs text-emerald-600 font-semibold flex items-center gap-1 mt-1">
-                    <CheckCircle size={13} />
-                    <span>Your vote is saved to Firestore!</span>
-                  </p>
+              )}
+              {/* Video Player (if Videos or Shorts) */}
+              {(subTab === 'Videos' || subTab === 'Shorts') && item.videoUrl && (
+                <div className={`rounded-2xl overflow-hidden border border-zinc-200 bg-black w-full ${subTab === 'Shorts' ? 'aspect-[9/16] max-h-[500px] mx-auto' : 'aspect-video'}`}>
+                  {getEmbedUrl(item.videoUrl) ? (
+                    <iframe
+                      src={getEmbedUrl(item.videoUrl)!}
+                      className="w-full h-full"
+                      allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture"
+                      allowFullScreen
+                    />
+                  ) : (
+                    <div className="w-full h-full flex flex-col items-center justify-center text-zinc-400 p-4">
+                      <Video size={36} className="mb-2 text-zinc-500" />
+                      <a
+                        href={item.videoUrl}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="text-xs text-blue-400 hover:underline flex items-center gap-1"
+                      >
+                        <span>Open {subTab === 'Shorts' ? 'Short' : 'Video'} Stream</span>
+                        <ExternalLink size={13} />
+                      </a>
+                    </div>
+                  )}
+                </div>
+              )}
+
+              {/* Cover Photo (Showbiz News, Photos, Polls, Quiz, Products) */}
+              {subTab !== 'Videos' && subTab !== 'Shorts' && (
+                <div className="rounded-2xl overflow-hidden border border-zinc-200 dark:border-zinc-800 bg-zinc-100 dark:bg-zinc-900 w-full aspect-video">
+                  <img
+                    src={
+                      item.coverPhoto ||
+                      item.photo ||
+                      item.photoUrl ||
+                      item.thumbnail ||
+                      item.thumbnailUrl ||
+                      item.mediaUrl ||
+                      item.image ||
+                      item.imageUrl ||
+                      (Array.isArray(item.photos) && item.photos[0]) ||
+                      'https://images.unsplash.com/photo-1574717024653-61fd2cf4d44d?w=800&auto=format&fit=crop&q=60'
+                    }
+                    alt={item.title || 'Cover'}
+                    className="w-full h-full object-cover"
+                    onError={(e) => {
+                      (e.target as HTMLImageElement).src = getCategoryThumbnailSvg(subTab || 'Videos', item?.title || 'DMM Media', item?.id || '');
+                    }}
+                  />
+                </div>
+              )}
+
+              {/* Product Info & Description */}
+              {subTab === 'Products' && (
+                <div className="space-y-3">
+                  <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 p-4 bg-zinc-900 rounded-2xl text-white shadow-lg">
+                    <div>
+                      <p className="text-[10px] font-black uppercase tracking-widest text-zinc-400 mb-0.5">Retail Price</p>
+                      <p className="text-3xl font-black">₱{item.pricing}</p>
+                    </div>
+                    <button
+                      id="btn-product-checkout"
+                      onClick={() => {
+                        setCardError('');
+                        setPaymentSuccess(false);
+                        setShowCreditCardModal(true);
+                      }}
+                      className="px-6 py-3 bg-white hover:bg-zinc-100 text-zinc-900 rounded-xl font-black text-sm transition-all active:scale-95 shadow-xl cursor-pointer flex items-center gap-2"
+                    >
+                      <CreditCard size={16} />
+                      <span>Checkout (Require Credit Card)</span>
+                    </button>
+                  </div>
+
+                  {/* Dedicated Product Description Card */}
+                  {(item.description || item.document) && (
+                    <div className="p-4 bg-zinc-50 dark:bg-zinc-900/60 rounded-2xl border border-zinc-200 dark:border-zinc-800 space-y-2">
+                      <div className="flex items-center gap-2 text-zinc-900 dark:text-zinc-100 font-bold text-xs uppercase tracking-wider">
+                        <FileText size={14} className="text-indigo-500" />
+                        <span>Product Description</span>
+                      </div>
+                      <div className="text-xs sm:text-sm text-zinc-700 dark:text-zinc-300 leading-relaxed whitespace-pre-wrap">
+                        {renderDocumentHtml(item.description || item.document)}
+                      </div>
+                    </div>
+                  )}
+                </div>
+              )}
+
+              {/* Like, React and Share Action Bar - Placed immediately after Cover Photo / Video */}
+              <LikeReactShareBar item={item} subTab={subTab} itemTitle={item.title} />
+
+              {/* Author & Dates & Location */}
+              <div className="text-[11px] text-zinc-500 font-medium space-y-1 bg-zinc-50 p-3 rounded-xl border border-zinc-100">
+                <div className="flex items-center gap-1.5">
+                  <User size={13} className="text-zinc-400" />
+                  <span>Author: {authorName}</span>
+                </div>
+                {(item.pageLocation || item.eventLocation) && (
+                  <>
+                    {item.pageLocation && (
+                      <div className="flex items-center gap-1.5">
+                        <Globe size={13} className="text-zinc-400" />
+                        <span>Page: {item.pageLocation}</span>
+                      </div>
+                    )}
+                    {item.eventLocation && (
+                      <div className="flex items-center gap-1.5">
+                        <Calendar size={13} className="text-zinc-400" />
+                        <span>Event: {item.eventLocation}</span>
+                      </div>
+                    )}
+                  </>
+                )}
+                <div className="flex items-center gap-1.5">
+                  <Calendar size={13} className="text-zinc-400" />
+                  <span>Published: {item.createdAt?.toDate ? getRelativeTime(item.createdAt.toDate()) : 'N/A'}</span>
+                </div>
+                {item.updatedAt && (
+                  <div className="flex items-center gap-1.5">
+                    <Pencil size={13} className="text-zinc-400" />
+                    <span>Edited: {getRelativeTime(item.updatedAt)}</span>
+                  </div>
                 )}
               </div>
-            );
-          })()}
 
-          {/* Quiz: Interactive Quiz */}
-          {subTab === 'Quizzes' && item.quiz?.questions && (
-            <div className="p-4 rounded-2xl bg-zinc-50 border border-zinc-200 space-y-4">
-              <h4 className="text-sm font-bold text-zinc-900">
-                Quiz Questions ({item.quiz.questions.length})
-              </h4>
-              <div className="space-y-4">
-                {item.quiz.questions.map((q: any, qIdx: number) => (
-                  <div key={q.id || qIdx} className="p-3 bg-white border border-zinc-200 rounded-xl space-y-2">
-                    <p className="text-xs sm:text-sm font-bold text-zinc-800">
-                      {qIdx + 1}. {q.question}
-                    </p>
-                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
-                      {q.options?.map((opt: string, optIdx: number) => {
-                        const isSelected = quizAnswers[qIdx] === optIdx;
-                        const isCorrect = q.correctIndex === optIdx;
-                        let btnStyle = 'border-zinc-200 bg-zinc-50 text-zinc-700 hover:bg-zinc-100';
+              {/* Scroll or Slideshow Tab in View Photo */}
+              {subTab === 'Photos' && otherPhotosList.length > 0 && (
+                <div className="flex items-center gap-1 p-1 bg-zinc-100 dark:bg-zinc-800 rounded-xl border border-zinc-200/80 dark:border-zinc-700 shadow-2xs w-fit">
+                  <button
+                    type="button"
+                    id="view-mode-scroll-btn"
+                    onClick={() => setPhotoViewMode('scroll')}
+                    className={`px-2.5 py-1 rounded-lg text-xs font-bold transition-all flex items-center gap-1.5 cursor-pointer min-h-[30px] ${
+                      photoViewMode === 'scroll'
+                        ? 'bg-white dark:bg-zinc-900 text-zinc-900 dark:text-zinc-100 shadow-xs border border-zinc-200/80 dark:border-zinc-700'
+                        : 'text-zinc-600 dark:text-zinc-400 hover:text-zinc-900'
+                    }`}
+                  >
+                    <LayoutList size={13} />
+                    <span>Scroll</span>
+                  </button>
+                  <button
+                    type="button"
+                    id="view-mode-slideshow-btn"
+                    onClick={() => setPhotoViewMode('slideshow')}
+                    className={`px-2.5 py-1 rounded-lg text-xs font-bold transition-all flex items-center gap-1.5 cursor-pointer min-h-[30px] ${
+                      photoViewMode === 'slideshow'
+                        ? 'bg-white dark:bg-zinc-900 text-zinc-900 dark:text-zinc-100 shadow-xs border border-zinc-200/80 dark:border-zinc-700'
+                        : 'text-zinc-600 dark:text-zinc-400 hover:text-zinc-900'
+                    }`}
+                  >
+                    <Film size={13} />
+                    <span>Slideshow</span>
+                  </button>
+                </div>
+              )}
 
-                        if (quizSubmitted) {
-                          if (isCorrect) {
-                            btnStyle = 'border-emerald-500 bg-emerald-50 text-emerald-800 font-bold';
-                          } else if (isSelected && !isCorrect) {
-                            btnStyle = 'border-rose-400 bg-rose-50 text-rose-800 line-through';
-                          }
-                        } else if (isSelected) {
-                          btnStyle = 'border-zinc-900 bg-zinc-900 text-white font-bold';
-                        }
+              {/* Document Content / Description */}
+              {subTab !== 'Products' && (item.document || item.description) && (
+                <div className="space-y-2 pt-2 border-t border-zinc-100">
+                  <h4 className="text-xs font-bold uppercase tracking-wider text-zinc-500">
+                    Description
+                  </h4>
+                  <div className="p-4 bg-zinc-50/60 rounded-2xl border border-zinc-200/80">
+                    {renderDocumentHtml(item.document || item.description)}
+                  </div>
+                </div>
+              )}
+
+              {/* OTHER PHOTOS FIELD - SCROLL OR SLIDESHOW MODE */}
+              {subTab === 'Photos' && otherPhotosList.length > 0 && (
+                <div className="space-y-3 pt-2 border-t border-zinc-100">
+                  <div className="flex items-center justify-between">
+                    <h4 className="text-xs font-bold uppercase tracking-wider text-zinc-600">
+                      Other Photos ({otherPhotosList.length})
+                    </h4>
+                    <span className="text-[11px] font-semibold text-zinc-500">
+                      {photoViewMode === 'slideshow' ? 'Slideshow' : 'Scroll View'}
+                    </span>
+                  </div>
+
+                  {photoViewMode === 'slideshow' ? (
+                    <OtherPhotosSlideshowPlayer photos={otherPhotosList} />
+                  ) : (
+                    /* Scroll mode: grid list of all other photos */
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
+                      {otherPhotosList.map((photoItem, idx) => {
+                        const badgeText = `${idx + 1} of ${otherPhotosList.length}`;
+
+                        return (
+                          <div
+                            key={photoItem.id || idx}
+                            className="rounded-2xl overflow-hidden border border-zinc-200 bg-zinc-50/80 p-3 flex flex-col justify-between space-y-2.5 shadow-2xs hover:border-zinc-300 transition-all"
+                          >
+                            <div>
+                              {/* Image with Badge */}
+                              <div className="relative aspect-video rounded-xl overflow-hidden bg-black/5 border border-zinc-200/80 mb-2">
+                                <img
+                                  src={photoItem.photo}
+                                  alt={photoItem.title || `Photo ${badgeText}`}
+                                  className="w-full h-full object-cover"
+                                />
+                                <span className="absolute top-2 left-2 px-2.5 py-0.5 rounded-full text-[11px] font-extrabold bg-zinc-900 text-white shadow-xs tracking-wide">
+                                  {badgeText}
+                                </span>
+                              </div>
+
+                              {/* Title & Description */}
+                              {photoItem.title && (
+                                <h5 className="text-xs sm:text-sm font-bold text-zinc-900 line-clamp-1 mb-1">
+                                  {photoItem.title}
+                                </h5>
+                              )}
+                              {photoItem.description && (
+                                <p className="text-xs text-zinc-600 leading-relaxed whitespace-pre-wrap">
+                                  {photoItem.description}
+                                </p>
+                              )}
+                            </div>
+
+                            {!photoItem.title && !photoItem.description && (
+                              <span className="text-[10px] text-zinc-400 font-medium">
+                                Photo #{idx + 1}
+                              </span>
+                            )}
+                          </div>
+                        );
+                      })}
+                    </div>
+                  )}
+                </div>
+              )}
+
+              {/* Polls: Interactive Poll */}
+              {subTab === 'Polls' && item.poll && (() => {
+                const totalVotes = (item.poll.options || []).reduce(
+                  (sum: number, o: any) => sum + (o.votes || 0),
+                  0
+                );
+
+                return (
+                  <div className="p-4 rounded-2xl bg-zinc-50 border border-zinc-200 space-y-3">
+                    <div className="flex items-center justify-between gap-2 flex-wrap">
+                      <h4 className="text-sm font-bold text-zinc-900">
+                        {item.poll.question || item.title}
+                      </h4>
+                      {totalVotes > 0 && (
+                        <span className="text-[11px] font-bold text-zinc-500 bg-zinc-200/60 px-2 py-0.5 rounded-full">
+                          {totalVotes} {totalVotes === 1 ? 'vote' : 'votes'}
+                        </span>
+                      )}
+                    </div>
+
+                    <div className="space-y-2">
+                      {item.poll.options?.map((opt: any) => {
+                        const optionVotes = opt.votes || (selectedPollOption === opt.id ? 1 : 0);
+                        const calcPct = totalVotes > 0 ? Math.round((optionVotes / totalVotes) * 100) : (selectedPollOption === opt.id ? 100 : 0);
+                        const isSelected = selectedPollOption === opt.id;
 
                         return (
                           <button
-                            key={optIdx}
+                            key={opt.id}
                             type="button"
-                            disabled={quizSubmitted}
-                            onClick={() => setQuizAnswers({ ...quizAnswers, [qIdx]: optIdx })}
-                            className={`p-2.5 rounded-lg border text-xs text-left transition-colors cursor-pointer ${btnStyle}`}
+                            onClick={() => handleVotePoll(opt.id)}
+                            className={`w-full p-3 rounded-xl border text-left text-xs sm:text-sm font-semibold transition-all relative overflow-hidden cursor-pointer flex items-center justify-between ${
+                              isSelected
+                                ? 'border-zinc-900 bg-zinc-900 text-white shadow-2xs'
+                                : 'border-zinc-200 bg-white text-zinc-800 hover:border-zinc-300'
+                            }`}
                           >
-                            <span className="font-bold mr-1.5">{String.fromCharCode(65 + optIdx)}.</span>
-                            <span>{opt}</span>
+                            {/* Vote progress fill bar */}
+                            {(pollVoted || totalVotes > 0) && (
+                              <div
+                                className={`absolute top-0 bottom-0 left-0 transition-all duration-300 pointer-events-none opacity-20 ${
+                                  isSelected ? 'bg-white' : 'bg-zinc-900'
+                                }`}
+                                style={{ width: `${calcPct}%` }}
+                              />
+                            )}
+
+                            <span className="relative z-10 flex items-center gap-2">
+                              {isSelected && <CheckCircle size={16} className="text-emerald-400 shrink-0" />}
+                              <span>{opt.text}</span>
+                            </span>
+
+                            {(pollVoted || totalVotes > 0) && (
+                              <span className={`relative z-10 text-xs font-bold ${isSelected ? 'text-zinc-200' : 'text-zinc-500'}`}>
+                                {calcPct}% ({optionVotes})
+                              </span>
+                            )}
                           </button>
                         );
                       })}
                     </div>
+                    {pollVoted && (
+                      <p className="text-xs text-emerald-600 font-semibold flex items-center gap-1 mt-1">
+                        <CheckCircle size={13} />
+                        <span>Your vote is saved to Firestore!</span>
+                      </p>
+                    )}
                   </div>
-                ))}
-              </div>
+                );
+              })()}
 
-              {!quizSubmitted ? (
-                <button
-                  type="button"
-                  onClick={handleSubmitQuiz}
-                  className="px-4 py-2 bg-zinc-900 hover:bg-zinc-800 text-white rounded-xl text-xs font-bold transition-colors cursor-pointer"
-                >
-                  Submit Quiz Answers
-                </button>
-              ) : (
-                <div className="p-3 bg-emerald-50 border border-emerald-200 rounded-xl text-xs text-emerald-800 font-semibold flex items-center gap-2">
-                  <CheckCircle size={16} />
-                  <span>
-                    Score:{' '}
-                    {
-                      item.quiz.questions.filter(
-                        (q: any, idx: number) => quizAnswers[idx] === q.correctIndex
-                      ).length
-                    }{' '}
-                    / {item.quiz.questions.length} Correct
-                  </span>
+              {/* Quiz: Interactive Quiz */}
+              {subTab === 'Quizzes' && item.quiz?.questions && (
+                <div className="p-4 rounded-2xl bg-zinc-50 border border-zinc-200 space-y-4">
+                  <h4 className="text-sm font-bold text-zinc-900">
+                    Quiz Questions ({item.quiz.questions.length})
+                  </h4>
+                  <div className="space-y-4">
+                    {item.quiz.questions.map((q: any, qIdx: number) => (
+                      <div key={q.id || qIdx} className="p-3 bg-white border border-zinc-200 rounded-xl space-y-2">
+                        <p className="text-xs sm:text-sm font-bold text-zinc-800">
+                          {qIdx + 1}. {q.question}
+                        </p>
+                        <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                          {q.options?.map((opt: string, optIdx: number) => {
+                            const isSelected = quizAnswers[qIdx] === optIdx;
+                            const isCorrect = q.correctIndex === optIdx;
+                            let btnStyle = 'border-zinc-200 bg-zinc-50 text-zinc-700 hover:bg-zinc-100';
+
+                            if (quizSubmitted) {
+                              if (isCorrect) {
+                                btnStyle = 'border-emerald-500 bg-emerald-50 text-emerald-800 font-bold';
+                              } else if (isSelected && !isCorrect) {
+                                btnStyle = 'border-rose-400 bg-rose-50 text-rose-800 line-through';
+                              }
+                            } else if (isSelected) {
+                              btnStyle = 'border-zinc-900 bg-zinc-900 text-white font-bold';
+                            }
+
+                            return (
+                              <button
+                                key={optIdx}
+                                type="button"
+                                disabled={quizSubmitted}
+                                onClick={() => setQuizAnswers({ ...quizAnswers, [qIdx]: optIdx })}
+                                className={`p-2.5 rounded-lg border text-xs text-left transition-colors cursor-pointer ${btnStyle}`}
+                              >
+                                <span className="font-bold mr-1.5">{String.fromCharCode(65 + optIdx)}.</span>
+                                <span>{opt}</span>
+                              </button>
+                            );
+                          })}
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+
+                  {!quizSubmitted ? (
+                    <button
+                      type="button"
+                      onClick={handleSubmitQuiz}
+                      className="px-4 py-2 bg-zinc-900 hover:bg-zinc-800 text-white rounded-xl text-xs font-bold transition-colors cursor-pointer"
+                    >
+                      Submit Quiz Answers
+                    </button>
+                  ) : (
+                    <div className="p-3 bg-emerald-50 border border-emerald-200 rounded-xl text-xs text-emerald-800 font-semibold flex items-center gap-2">
+                      <CheckCircle size={16} />
+                      <span>
+                        Score:{' '}
+                        {
+                          item.quiz.questions.filter(
+                            (q: any, idx: number) => quizAnswers[idx] === q.correctIndex
+                          ).length
+                        }{' '}
+                        / {item.quiz.questions.length} Correct
+                      </span>
+                    </div>
+                  )}
                 </div>
               )}
             </div>
-          )}
 
-          {/* Tags in Body for Videos, Showbiz News, Photos, Polls, and Quiz */}
-          {Array.isArray(item.tags) && item.tags.length > 0 && (
-            <div className="space-y-1.5 p-3.5 bg-zinc-50 rounded-2xl border border-zinc-200/80">
-              <h4 className="text-[11px] font-bold uppercase tracking-wider text-zinc-500 flex items-center gap-1.5">
-                <Tag size={12} className="text-zinc-400" />
-                <span>Tags</span>
-              </h4>
-              <div className="flex items-center gap-1.5 flex-wrap pt-0.5">
-                {item.tags.map((tag: string) => {
-                  const style = getTagStyle(tag);
-                  return (
+            {/* Right Column: Collaborators + Tags + Related Content + Comments */}
+            <div className="lg:col-span-5 space-y-6">
+              {/* Collaborators Card */}
+              {(itemCollaborators.length > 0 || collabRole !== 'Owner') && (
+                <div className="space-y-3 p-4 bg-white dark:bg-zinc-900 rounded-2xl border border-zinc-200/80 dark:border-zinc-800 shadow-2xs">
+                  <div className="flex items-center justify-between gap-2">
+                    <h4 className="text-[11px] font-black uppercase tracking-wider text-zinc-600 dark:text-zinc-300 flex items-center gap-1.5">
+                      <Users size={13} className="text-indigo-500" />
+                      <span>Collaborations ({itemCollaborators.length})</span>
+                    </h4>
                     <span
-                      key={tag}
-                      className={`inline-flex items-center px-2.5 py-1 rounded-lg text-xs font-bold border shadow-2xs ${style.bg} ${style.text} ${style.border}`}
+                      className={`px-2 py-0.5 rounded-full text-[10px] font-bold ${
+                        collabRole === 'Owner'
+                          ? 'bg-zinc-100 dark:bg-zinc-800 text-zinc-700 dark:text-zinc-300'
+                          : collabRole === 'Editor'
+                          ? 'bg-indigo-100 dark:bg-indigo-950/50 text-indigo-700 dark:text-indigo-300'
+                          : 'bg-emerald-100 dark:bg-emerald-950/50 text-emerald-700 dark:text-emerald-300'
+                      }`}
                     >
-                      #{tag}
+                      Your role: {collabRole}
                     </span>
-                  );
-                })}
+                  </div>
+
+                  {collabRole !== 'Owner' && (item._ownerName || item._ownerEmail || item.ownerEmail) && (
+                    <div className="text-[11px] text-zinc-600 dark:text-zinc-400 bg-zinc-50 dark:bg-zinc-800/50 px-3 py-2 rounded-xl border border-zinc-200/70 dark:border-zinc-700/60">
+                      Owner: <strong className="text-zinc-900 dark:text-zinc-100">{item._ownerName || item.ownerName || 'Creator'}</strong>{' '}
+                      ({item._ownerEmail || item.ownerEmail})
+                    </div>
+                  )}
+
+                  {itemCollaborators.length > 0 && (
+                    <div className="space-y-1.5 max-h-52 overflow-y-auto pr-0.5">
+                      {itemCollaborators.map((collab) => (
+                        <div
+                          key={collab.id || collab.email}
+                          className="flex items-center justify-between gap-2 px-2.5 py-2 rounded-xl bg-zinc-50 dark:bg-zinc-800/40 border border-zinc-200/70 dark:border-zinc-800 text-xs"
+                        >
+                          <span className="font-semibold text-zinc-800 dark:text-zinc-200 truncate">
+                            {collab.email}
+                          </span>
+                          <div className="flex items-center gap-1.5 shrink-0">
+                            <span
+                              className={`px-1.5 py-0.5 rounded text-[10px] font-bold ${
+                                collab.role === 'Editor'
+                                  ? 'bg-indigo-100 dark:bg-indigo-950/60 text-indigo-700 dark:text-indigo-300'
+                                  : 'bg-emerald-100 dark:bg-emerald-950/60 text-emerald-700 dark:text-emerald-300'
+                              }`}
+                            >
+                              {collab.role}
+                            </span>
+                            <span
+                              className={`inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded text-[10px] font-bold ${
+                                collab.status === 'Accepted'
+                                  ? 'bg-emerald-100 dark:bg-emerald-950/60 text-emerald-700 dark:text-emerald-300'
+                                  : collab.status === 'Declined'
+                                  ? 'bg-rose-100 dark:bg-rose-950/60 text-rose-700 dark:text-rose-300'
+                                  : 'bg-amber-100 dark:bg-amber-950/60 text-amber-800 dark:text-amber-300'
+                              }`}
+                            >
+                              {collab.status === 'Accepted' && <CheckCircle2 size={10} />}
+                              {collab.status === 'Declined' && <XCircle size={10} />}
+                              {collab.status === 'Pending' && <Clock size={10} />}
+                              <span>{collab.status}</span>
+                            </span>
+                          </div>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                </div>
+              )}
+
+              {/* Tags in Body */}
+              {Array.isArray(item.tags) && item.tags.length > 0 && (
+                <div className="space-y-1.5 p-3.5 bg-zinc-50 dark:bg-zinc-900 rounded-2xl border border-zinc-200/80 dark:border-zinc-800">
+                  <h4 className="text-[11px] font-bold uppercase tracking-wider text-zinc-500 dark:text-zinc-400 flex items-center gap-1.5">
+                    <Tag size={12} className="text-zinc-400" />
+                    <span>Tags</span>
+                  </h4>
+                  <div className="flex items-center gap-1.5 flex-wrap pt-0.5">
+                    {item.tags.map((tag: string) => {
+                      const style = getTagStyle(tag);
+                      return (
+                        <span
+                          key={tag}
+                          className={`inline-flex items-center px-2.5 py-1 rounded-lg text-xs font-bold border shadow-2xs ${style.bg} ${style.text} ${style.border}`}
+                        >
+                          #{tag}
+                        </span>
+                      );
+                    })}
+                  </div>
+                </div>
+              )}
+
+              {/* Related Content Section from Firestore */}
+              <div className="space-y-3 pt-4 lg:pt-0 border-t lg:border-t-0 border-zinc-100 dark:border-zinc-800">
+                <h4 className="text-xs font-bold uppercase tracking-wider text-zinc-500 dark:text-zinc-400 flex items-center gap-1.5">
+                  <Sparkles size={14} className="text-amber-500" />
+                  <span>Related Content & Recommendations</span>
+                </h4>
+                {loadingRelated ? (
+                  <div className="py-4 flex items-center justify-center text-zinc-400">
+                    <Loader2 size={16} className="animate-spin text-zinc-500 mr-2" />
+                    <span className="text-xs">Loading related items from Firestore...</span>
+                  </div>
+                ) : relatedItems.length > 0 ? (
+                  <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-1 gap-3">
+                    {relatedItems.map((relItem) => {
+                      const relThumb =
+                        relItem.coverPhoto ||
+                        relItem.photo ||
+                        relItem.photoUrl ||
+                        relItem.thumbnail ||
+                        relItem.mediaUrl ||
+                        relItem.image ||
+                        (Array.isArray(relItem.photos) && relItem.photos[0]) ||
+                        'https://images.unsplash.com/photo-1574717024653-61fd2cf4d44d?w=800&auto=format&fit=crop&q=60';
+                      return (
+                        <div
+                          key={relItem.id}
+                          onClick={() => handleSelectRelatedItem(relItem)}
+                          className="p-3 bg-zinc-50 dark:bg-zinc-800/50 rounded-2xl border border-zinc-200/80 dark:border-zinc-700/60 flex items-center gap-3 hover:border-zinc-400 dark:hover:border-zinc-500 cursor-pointer transition-all group"
+                        >
+                          <div className="w-14 h-14 rounded-xl overflow-hidden bg-zinc-200 dark:bg-zinc-800 shrink-0 border border-zinc-200 dark:border-zinc-700">
+                            <img
+                              src={relThumb}
+                              alt={relItem.title || 'Related'}
+                              className="w-full h-full object-cover"
+                            />
+                          </div>
+                          <div className="min-w-0 flex-1">
+                            <h5 className="text-xs font-bold text-zinc-900 dark:text-zinc-100 truncate">
+                              {relItem.title || 'Untitled Recommendation'}
+                            </h5>
+                            <p className="text-[11px] text-zinc-500 truncate mt-0.5">
+                              {relItem.pricing ? `₱${relItem.pricing}` : relItem.document ? relItem.document.replace(/<[^>]*>?/gm, '').slice(0, 45) + '...' : `Related ${subTab}`}
+                            </p>
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </div>
+                ) : (
+                  <div className="p-4 bg-zinc-50 dark:bg-zinc-800/40 rounded-2xl border border-zinc-200/70 dark:border-zinc-700/60 text-center text-xs text-zinc-500">
+                    No other related {subTab.toLowerCase()} found in your Firestore library yet.
+                  </div>
+                )}
               </div>
+
+              {/* Comments Section for Videos, Shorts, Showbiz News, Photos, Polls, Quizzes, Products */}
+              <CommentsSection
+                item={item}
+                subTab={subTab}
+                currentUser={currentUser}
+                currentUserProfile={currentUserProfile}
+              />
             </div>
-          )}
-
-          {/* Comments Section for Videos, Showbiz News, Photos, Polls, Quizzes */}
-          <CommentsSection item={item} subTab={subTab} />
-        </div>
-
-        {/* Footer */}
-        <div className="pt-4 border-t border-zinc-200 flex items-center justify-end shrink-0">
-          <button
-            type="button"
-            id="modal-footer-close-btn"
-            onClick={onClose}
-            className="px-5 py-2.5 text-xs sm:text-sm font-bold text-zinc-900 bg-zinc-100 hover:bg-zinc-200 rounded-xl cursor-pointer transition-colors min-h-[40px]"
-          >
-            Close
-          </button>
+          </div>
         </div>
       </div>
 

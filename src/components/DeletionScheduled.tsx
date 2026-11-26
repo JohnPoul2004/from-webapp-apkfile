@@ -27,8 +27,8 @@ export default function DeletionScheduled({
     if (onLogout) onLogout();
   };
 
-  const scheduledDateObj = scheduledAt?.toDate ? scheduledAt.toDate() : new Date();
-  const finalDateObj = deletionDate?.toDate ? deletionDate.toDate() : new Date(Date.now() + 100 * 24 * 60 * 60 * 1000);
+  const scheduledDateObj = typeof scheduledAt?.toDate === 'function' ? scheduledAt.toDate() : scheduledAt ? new Date(scheduledAt) : new Date();
+  const finalDateObj = typeof deletionDate?.toDate === 'function' ? deletionDate.toDate() : deletionDate ? new Date(deletionDate) : new Date(Date.now() + 100 * 24 * 60 * 60 * 1000);
 
   return (
     <div className="min-h-screen bg-zinc-50 dark:bg-zinc-950 flex items-center justify-center p-6">
