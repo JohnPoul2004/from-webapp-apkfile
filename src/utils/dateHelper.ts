@@ -79,16 +79,37 @@ export const getExactDateTime = (dateInput: any): string => {
   }
 };
 
+export const getCompactDateTime = (dateInput: any): string => {
+  const date = parseDate(dateInput);
+  if (!date) return '';
+  try {
+    const datePart = new Intl.DateTimeFormat('en-US', {
+      month: 'short',
+      day: 'numeric',
+      year: 'numeric'
+    }).format(date);
+    const timePart = new Intl.DateTimeFormat('en-US', {
+      hour: 'numeric',
+      minute: '2-digit',
+      hour12: true
+    }).format(date);
+    return `${datePart} • ${timePart}`;
+  } catch {
+    return date.toLocaleString();
+  }
+};
+
 export const getFormattedCreationDate = (
   dateInput: any
-): { relativeText: string; exactTooltip: string } | null => {
+): { relativeText: string; exactTooltip: string; dateTimeText: string } | null => {
   if (!dateInput) return null;
   const date = parseDate(dateInput);
   if (!date) return null;
   const relativeText = getRelativeTime(date);
   const exactTooltip = getExactDateTime(date);
+  const dateTimeText = getCompactDateTime(date);
   if (!relativeText) return null;
-  return { relativeText, exactTooltip };
+  return { relativeText, exactTooltip, dateTimeText };
 };
 
 export const getGreeting = (): string => {
@@ -101,3 +122,107 @@ export const getGreeting = (): string => {
   if (hour >= 18 && hour < 22) return 'Evening';
   return 'Late Night';
 };
+
+export const combinePublishDateTime = (
+  publishDate?: string,
+  publishTime?: string
+): Date | null => {
+  const dateStr = String(publishDate || '').trim();
+  if (!dateStr) return null;
+  const dateParts = dateStr.split('-');
+  if (dateParts.length !== 3) {
+    return parseDate(`${dateStr}${publishTime ? ` ${publishTime}` : ''}`);
+  }
+  const year = parseInt(dateParts[0], 10);
+  const month = parseInt(dateParts[1], 10) - 1;
+  const day = parseInt(dateParts[2], 10);
+  if (!Number.isFinite(year) || !Number.isFinite(month) || !Number.isFinite(day)) {
+    return null;
+  }
+  let hours = 0;
+  let minutes = 0;
+  let seconds = 0;
+  const timeStr = String(publishTime || '').trim();
+  if (timeStr) {
+    const timeParts = timeStr.split(':');
+    hours = parseInt(timeParts[0] || '0', 10) || 0;
+    minutes = parseInt(timeParts[1] || '0', 10) || 0;
+    seconds = parseInt(timeParts[2] || '0', 10) || 0;
+  }
+  const combined = new Date(year, month, day, hours, minutes, seconds);
+  return isNaN(combined.getTime()) ? null : combined;
+};
+
+export const formatDateInputString = (date: Date): string => {
+  const y = date.getFullYear();
+  const m = String(date.getMonth() + 1).padStart(2, '0');
+  const d = String(date.getDate()).padStart(2, '0');
+  return `${y}-${m}-${d}`;
+};
+
+export const formatTimeInputString = (date: Date): string => {
+  const hh = String(date.getHours()).padStart(2, '0');
+  const mm = String(date.getMinutes()).padStart(2, '0');
+  return `${hh}:${mm}`;
+};
+
+export const formatViewDateTime = (dateInput: any): string => {
+  const parsed = parseDate(dateInput);
+  if (!parsed) return '';
+  try {
+    const datePart = new Intl.DateTimeFormat('en-US', {
+      month: 'short',
+      day: 'numeric',
+      year: 'numeric'
+    }).format(parsed);
+    const timePart = new Intl.DateTimeFormat('en-US', {
+      hour: 'numeric',
+      minute: '2-digit',
+      hour12: true
+    }).format(parsed);
+    return `${datePart} at ${timePart}`;
+  } catch {
+    return parsed.toLocaleString();
+  }
+};
+
+export const getPublishedAndEditedDateTime = (
+  item: any
+): {
+  publishedDate: Date | null;
+  editedDate: Date | null;
+  publishedText: string;
+  editedText: string;
+} => {
+  if (!item) {
+    return { publishedDate: null, editedDate: null, publishedText: '', editedText: '' };
+  }
+
+  const createdRaw = item?.publishedAt || item?.createdAt || item?.date;
+  const publishedDate =
+    parseDate(createdRaw) || combinePublishDateTime(item?.publishDate, item?.publishTime);
+  const originalCreatedDate = parseDate(item?.createdAt) || publishedDate;
+
+  const updatedRaw = item?.updatedAt || item?.lastEditedAt || item?.editedAt;
+  const updatedDate = parseDate(updatedRaw);
+  const restoredDate = parseDate(item?.restoredAt);
+
+  const publishedText = publishedDate ? formatViewDateTime(publishedDate) : '';
+
+  let editedDate: Date | null = null;
+  let editedText = '';
+  if (updatedDate) {
+    const differsFromCreated =
+      !originalCreatedDate ||
+      Math.abs(updatedDate.getTime() - originalCreatedDate.getTime()) > 2000;
+    const isJustRestore =
+      restoredDate && Math.abs(updatedDate.getTime() - restoredDate.getTime()) < 2000;
+    if (differsFromCreated && !isJustRestore) {
+      editedDate = updatedDate;
+      editedText = formatViewDateTime(updatedDate);
+    }
+  }
+
+  return { publishedDate, editedDate, publishedText, editedText };
+};
+

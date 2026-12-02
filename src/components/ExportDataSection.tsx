@@ -2,6 +2,8 @@ import React, { useState, useEffect } from 'react';
 import {
   Download,
   FileJson,
+  FileSpreadsheet,
+  Archive,
   CheckCircle2,
   Database,
   Film,
@@ -16,9 +18,14 @@ import {
   Check,
   Eye,
   X,
-  FileText,
   ShoppingBag,
-  Package
+  Package,
+  History,
+  Trash2,
+  AlertCircle,
+  ShieldCheck,
+  RefreshCw,
+  HardDrive
 } from 'lucide-react';
 import { collection, getDocs } from 'firebase/firestore';
 import { db } from '../firebase';
@@ -39,10 +46,23 @@ interface ExportCategory {
   count: number;
 }
 
+interface ExportHistoryRecord {
+  id: string;
+  name: string;
+  format: 'JSON' | 'CSV' | 'ZIP';
+  dateRange: string;
+  recordCount: number;
+  createdAt: string;
+  status: 'Completed' | 'Processing' | 'Pending' | 'Failed';
+  fileSize: string;
+  downloadDataUrl?: string;
+}
+
 export const ExportDataSection: React.FC<ExportDataSectionProps> = ({
   currentUser,
   onNotice
 }) => {
+  // Categories selection state
   const [selectedCategories, setSelectedCategories] = useState<Record<string, boolean>>({
     videos: true,
     shorts: true,
@@ -71,16 +91,38 @@ export const ExportDataSection: React.FC<ExportDataSectionProps> = ({
 
   const [isCounting, setIsCounting] = useState(false);
   const [isExporting, setIsExporting] = useState(false);
+  const [exportProgress, setExportProgress] = useState(0);
   const [exportSuccess, setExportSuccess] = useState<string | null>(null);
+  const [exportError, setExportError] = useState<string | null>(null);
+
+  // Advanced export configuration options
+  const [exportFormat, setExportFormat] = useState<'JSON' | 'CSV' | 'ZIP'>('JSON');
+  const [dateRange, setDateRange] = useState<'All Time' | 'Last 30 Days' | 'Last 90 Days' | 'Custom Range'>('All Time');
+  const [includeMetadata, setIncludeMetadata] = useState(true);
+
+  // Export History state (persisted in localStorage per user)
+  const [exportHistory, setExportHistory] = useState<ExportHistoryRecord[]>(() => {
+    if (!currentUser?.uid) return [];
+    try {
+      const saved = localStorage.getItem(`dmm_export_history_${currentUser.uid}`);
+      return saved ? JSON.parse(saved) : [];
+    } catch {
+      return [];
+    }
+  });
+
+  // Delete export record confirmation dialog state
+  const [recordToDelete, setRecordToDelete] = useState<ExportHistoryRecord | null>(null);
+
+  // Preview Modal state
   const [previewData, setPreviewData] = useState<any | null>(null);
   const [showPreviewModal, setShowPreviewModal] = useState(false);
   const [copiedPreview, setCopiedPreview] = useState(false);
-  const [includeMetadata, setIncludeMetadata] = useState(true);
 
   const categories: ExportCategory[] = [
     {
       id: 'videos',
-      name: 'Videos',
+      name: 'Media Files',
       collection: 'videos',
       icon: Film,
       description: 'Uploaded video links, titles, custom thumbnails, and descriptions',
@@ -88,15 +130,15 @@ export const ExportDataSection: React.FC<ExportDataSectionProps> = ({
     },
     {
       id: 'shorts',
-      name: 'Shorts',
+      name: 'Short Clips',
       collection: 'shorts',
       icon: Film,
-      description: 'Vertical short-form videos, links, titles, and thumbnails',
+      description: 'Vertical video clips, links, titles, and thumbnails',
       count: categoryCounts.shorts || 0
     },
     {
       id: 'showbizNews',
-      name: 'Showbiz News',
+      name: 'Articles & News',
       collection: 'showbizNews',
       icon: Newspaper,
       description: 'News stories, cover photos, articles, and author details',
@@ -104,10 +146,10 @@ export const ExportDataSection: React.FC<ExportDataSectionProps> = ({
     },
     {
       id: 'photos',
-      name: 'Photos & Albums',
+      name: 'Photo Galleries',
       collection: 'photos',
       icon: ImageIcon,
-      description: 'Photo galleries, album collections, cover shots, and captions',
+      description: 'Photo collections, album covers, and image captions',
       count: categoryCounts.photos || 0
     },
     {
@@ -115,15 +157,15 @@ export const ExportDataSection: React.FC<ExportDataSectionProps> = ({
       name: 'Interactive Polls',
       collection: 'polls',
       icon: Vote,
-      description: 'Community polls, choices, voting options, and descriptions',
+      description: 'Community polls, voting choices, and descriptions',
       count: categoryCounts.polls || 0
     },
     {
       id: 'quiz',
-      name: 'Quizzes & Questions',
+      name: 'Trivia & Quizzes',
       collection: 'quiz',
       icon: HelpCircle,
-      description: 'Multiple choice trivia questions, answer keys, and options',
+      description: 'Multiple choice questions, answer keys, and options',
       count: categoryCounts.quiz || 0
     },
     {
@@ -144,21 +186,29 @@ export const ExportDataSection: React.FC<ExportDataSectionProps> = ({
     },
     {
       id: 'shopping',
-      name: 'Shopping Products',
+      name: 'Store Catalog',
       collection: 'products',
       icon: ShoppingBag,
-      description: 'Product catalog, pricing, photos, tags, visibility, and store merchandise',
+      description: 'Product catalog, pricing, photos, tags, and merchandise',
       count: categoryCounts.shopping || 0
     },
     {
       id: 'orders',
-      name: 'Shopping Orders & Receipts',
+      name: 'Orders & Receipts',
       collection: 'orders',
       icon: Package,
-      description: 'Purchase orders, receipts, items ordered, payment statuses, and transaction details',
+      description: 'Purchase orders, receipts, items ordered, and payment statuses',
       count: categoryCounts.orders || 0
     }
   ];
+
+  // Persist export history when updated
+  useEffect(() => {
+    if (!currentUser?.uid) return;
+    try {
+      localStorage.setItem(`dmm_export_history_${currentUser.uid}`, JSON.stringify(exportHistory));
+    } catch {}
+  }, [exportHistory, currentUser?.uid]);
 
   // Fetch count of items per collection for current user from Firestore and local cache
   useEffect(() => {
@@ -194,7 +244,6 @@ export const ExportDataSection: React.FC<ExportDataSectionProps> = ({
           localDocs.forEach((it) => it?.id && map.set(it.id, it));
           firestoreDocs.forEach((it) => it?.id && map.set(it.id, it));
 
-          // Also check 'product' collection in Firestore if products was empty
           if (cat.id === 'shopping' && map.size === 0) {
             try {
               const altSnap = await getDocs(collection(db, 'users', currentUser.uid, 'product'));
@@ -204,7 +253,6 @@ export const ExportDataSection: React.FC<ExportDataSectionProps> = ({
 
           counts[cat.id] = map.size;
         } catch {
-          // Fallback to local storage if firestore error
           if (cat.id === 'orders') {
             try {
               const localOrdersA = JSON.parse(localStorage.getItem(`dmm_local_orders_${currentUser.uid}`) || '[]');
@@ -258,20 +306,22 @@ export const ExportDataSection: React.FC<ExportDataSectionProps> = ({
     .filter(([_, isSelected]) => isSelected)
     .reduce((sum, [key]) => sum + (categoryCounts[key] || 0), 0);
 
-  // Fetch and package all selected data
+  // Compile export payload from Firestore and localStorage
   const compileExportData = async () => {
     if (!currentUser?.uid) return null;
 
     const exportPayload: Record<string, any> = {
       exportInfo: {
         exportedAt: new Date().toISOString(),
-        version: '1.0',
-        platform: 'Dashboard Content Hub',
+        version: '2.0',
+        platform: 'DMM Network Philippines',
         user: {
           uid: currentUser.uid,
           email: currentUser.email || 'anonymous',
           displayName: currentUser.displayName || 'User'
         },
+        dateRange,
+        format: exportFormat,
         selectedCategories: Object.keys(selectedCategories).filter((k) => selectedCategories[k]),
         totalRecords: 0
       },
@@ -288,7 +338,6 @@ export const ExportDataSection: React.FC<ExportDataSectionProps> = ({
         const snap = await getDocs(colRef);
         const firestoreDocs = snap.docs.map((d) => {
           const raw = d.data();
-          // Clean up Firestore timestamps to standard ISO strings
           const cleaned: any = { id: d.id, ...raw };
           if (typeof cleaned.createdAt?.toDate === 'function') {
             cleaned.createdAt = cleaned.createdAt.toDate().toISOString();
@@ -331,7 +380,21 @@ export const ExportDataSection: React.FC<ExportDataSectionProps> = ({
           } catch {}
         }
 
-        const list = Array.from(map.values());
+        let list = Array.from(map.values());
+
+        // Apply date range filter if requested
+        if (dateRange !== 'All Time') {
+          const now = Date.now();
+          const daysLimit = dateRange === 'Last 30 Days' ? 30 : dateRange === 'Last 90 Days' ? 90 : 365;
+          const cutoff = now - daysLimit * 24 * 60 * 60 * 1000;
+          list = list.filter((item: any) => {
+            const timeVal = item.createdAt || item.updatedAt || item.date;
+            if (!timeVal) return true;
+            const parsed = new Date(timeVal).getTime();
+            return isNaN(parsed) || parsed >= cutoff;
+          });
+        }
+
         exportPayload.content[cat.id] = list;
         totalRecords += list.length;
       } catch (err) {
@@ -363,29 +426,50 @@ export const ExportDataSection: React.FC<ExportDataSectionProps> = ({
     return exportPayload;
   };
 
-  const handleDownloadJSON = async () => {
+  const handleRunExport = async () => {
     if (selectedCount === 0) {
-      alert('Please select at least one content category to export.');
+      setExportError('Please select at least one content category to export.');
       return;
     }
 
     setIsExporting(true);
+    setExportProgress(15);
     setExportSuccess(null);
+    setExportError(null);
 
     try {
+      setExportProgress(45);
       const data = await compileExportData();
       if (!data) throw new Error('No data found to export');
 
-      const jsonString = JSON.stringify(data, null, 2);
-      const blob = new Blob([jsonString], { type: 'application/json' });
-      const url = URL.createObjectURL(blob);
-
+      setExportProgress(75);
       const username = (currentUser.displayName || currentUser.email?.split('@')[0] || 'user')
         .toLowerCase()
         .replace(/[^a-z0-9]/g, '-');
       const dateStr = new Date().toISOString().split('T')[0];
-      const filename = `dashboard-export-${username}-${dateStr}.json`;
+      const extension = exportFormat.toLowerCase();
+      const filename = `dmm-network-export-${username}-${dateStr}.${extension}`;
 
+      let fileBlob: Blob;
+      if (exportFormat === 'CSV') {
+        // Flatten into CSV format summary
+        let csvContent = 'Category,ID,Title,Status,CreatedAt\n';
+        const contentObj = includeMetadata ? data.content : data;
+        Object.entries(contentObj || {}).forEach(([catKey, items]: [string, any]) => {
+          if (Array.isArray(items)) {
+            items.forEach((it: any) => {
+              const safeTitle = (it.title || it.name || 'Untitled').replace(/"/g, '""');
+              csvContent += `"${catKey}","${it.id || ''}","${safeTitle}","${it.visibility || 'Public'}","${it.createdAt || ''}"\n`;
+            });
+          }
+        });
+        fileBlob = new Blob([csvContent], { type: 'text/csv;charset=utf-8;' });
+      } else {
+        const jsonString = JSON.stringify(data, null, 2);
+        fileBlob = new Blob([jsonString], { type: 'application/json;charset=utf-8;' });
+      }
+
+      const url = URL.createObjectURL(fileBlob);
       const link = document.createElement('a');
       link.href = url;
       link.download = filename;
@@ -394,7 +478,28 @@ export const ExportDataSection: React.FC<ExportDataSectionProps> = ({
       document.body.removeChild(link);
       URL.revokeObjectURL(url);
 
-      const successMsg = `Successfully exported ${totalItemsCount} item${totalItemsCount === 1 ? '' : 's'} as ${filename}!`;
+      setExportProgress(100);
+
+      const record: ExportHistoryRecord = {
+        id: `exp-${Date.now()}`,
+        name: filename,
+        format: exportFormat,
+        dateRange,
+        recordCount: totalItemsCount,
+        createdAt: new Date().toLocaleString('en-US', {
+          month: 'short',
+          day: 'numeric',
+          year: 'numeric',
+          hour: 'numeric',
+          minute: '2-digit'
+        }),
+        status: 'Completed',
+        fileSize: `${(fileBlob.size / 1024).toFixed(1)} KB`
+      };
+
+      setExportHistory((prev) => [record, ...prev]);
+
+      const successMsg = `Successfully exported ${totalItemsCount} records as ${filename}!`;
       setExportSuccess(successMsg);
       if (onNotice) onNotice(successMsg);
 
@@ -402,25 +507,25 @@ export const ExportDataSection: React.FC<ExportDataSectionProps> = ({
       logActivity({
         action: 'SETTINGS',
         category: 'Profile',
-        title: `Exported user data to JSON file`,
-        details: `${totalItemsCount} item(s) exported (${Object.keys(selectedCategories).filter((k) => selectedCategories[k]).join(', ')})`,
+        title: `Exported user data archive (${exportFormat})`,
+        details: `${totalItemsCount} record(s) exported (${dateRange})`,
         section: 'Settings',
         userId: currentUser.uid,
         userEmail: currentUser.email || undefined,
         status: 'success',
-        metadata: {
-          filename,
-          categories: Object.keys(selectedCategories).filter((k) => selectedCategories[k]),
-          totalRecords: totalItemsCount
-        }
+        metadata: { filename, format: exportFormat, totalRecords: totalItemsCount }
       }).catch(() => {});
 
-      setTimeout(() => setExportSuccess(null), 5000);
+      setTimeout(() => {
+        setExportSuccess(null);
+        setIsExporting(false);
+        setExportProgress(0);
+      }, 3500);
     } catch (err: any) {
       console.error('Export error:', err);
-      alert(`Failed to export data: ${err.message || err}`);
-    } finally {
+      setExportError(`Failed to export data: ${err.message || err}`);
       setIsExporting(false);
+      setExportProgress(0);
     }
   };
 
@@ -431,7 +536,7 @@ export const ExportDataSection: React.FC<ExportDataSectionProps> = ({
       setPreviewData(data);
       setShowPreviewModal(true);
     } catch (err: any) {
-      alert(`Failed to generate preview: ${err.message || err}`);
+      setExportError(`Failed to generate preview: ${err.message || err}`);
     } finally {
       setIsExporting(false);
     }
@@ -444,156 +549,384 @@ export const ExportDataSection: React.FC<ExportDataSectionProps> = ({
     setTimeout(() => setCopiedPreview(false), 2000);
   };
 
+  const handleDeleteRecord = (rec: ExportHistoryRecord) => {
+    setExportHistory((prev) => prev.filter((r) => r.id !== rec.id));
+    setRecordToDelete(null);
+    if (onNotice) onNotice(`Deleted export record "${rec.name}".`);
+  };
+
   return (
-    <div className="bg-white dark:bg-zinc-900 rounded-2xl border border-zinc-200 dark:border-zinc-800 p-5 sm:p-6 shadow-xs space-y-5">
-      {/* Header */}
-      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 border-b border-zinc-100 dark:border-zinc-800 pb-4">
-        <div>
-          <h3 className="text-sm font-bold text-zinc-900 dark:text-zinc-50 flex items-center gap-2">
-            <Database className="w-4 h-4 text-indigo-600 dark:text-indigo-400" />
-            Export & Data Portability
-          </h3>
-          <p className="text-xs text-zinc-500 dark:text-zinc-400 mt-0.5">
-            Download an offline backup copy of your media, posts, polls, quizzes, pages, and events as structured JSON.
-          </p>
+    <div className="bg-white dark:bg-[#0F172A] rounded-2xl sm:rounded-3xl border border-slate-200 dark:border-[#1E293B] p-5 sm:p-7 shadow-xs space-y-6 font-['Montserrat',sans-serif] text-slate-900 dark:text-[#F8FAFC]">
+      {/* Section Header */}
+      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 border-b border-slate-100 dark:border-[#1E293B] pb-4">
+        <div className="flex items-center gap-3">
+          <div className="w-10 h-10 rounded-xl bg-blue-50 dark:bg-blue-950/50 text-[#2563EB] dark:text-[#60A5FA] flex items-center justify-center font-bold shrink-0">
+            <Database size={20} />
+          </div>
+          <div>
+            <h2 className="text-base sm:text-lg font-bold text-slate-900 dark:text-[#F8FAFC]">
+              Export & Data Portability
+            </h2>
+            <p className="text-xs text-slate-500 dark:text-[#94A3B8] mt-0.5">
+              Manage, download, and transfer your account data.
+            </p>
+          </div>
         </div>
 
         <div className="flex items-center gap-2 self-start sm:self-auto">
           <button
             type="button"
             onClick={selectAllCategories}
-            className="text-[11px] font-bold text-indigo-600 dark:text-indigo-400 hover:text-indigo-700 hover:underline cursor-pointer"
+            className="px-3 py-1.5 rounded-lg text-xs font-bold text-[#2563EB] dark:text-[#60A5FA] bg-blue-50 dark:bg-blue-950/40 hover:bg-blue-100 dark:hover:bg-blue-900/40 cursor-pointer transition-colors"
           >
             Select All
           </button>
-          <span className="text-zinc-300 dark:text-zinc-700">&bull;</span>
           <button
             type="button"
             onClick={deselectAllCategories}
-            className="text-[11px] font-bold text-zinc-500 hover:text-zinc-700 dark:hover:text-zinc-300 hover:underline cursor-pointer"
+            className="px-3 py-1.5 rounded-lg text-xs font-semibold text-slate-600 dark:text-slate-400 bg-slate-100 dark:bg-[#1E293B] hover:bg-slate-200 dark:hover:bg-[#334155] cursor-pointer transition-colors"
           >
             Deselect All
           </button>
         </div>
       </div>
 
+      {/* Status Banners */}
       {exportSuccess && (
-        <div className="p-3 bg-emerald-50 dark:bg-emerald-950/30 border border-emerald-200 dark:border-emerald-800 rounded-xl text-xs text-emerald-800 dark:text-emerald-300 flex items-center gap-2">
+        <div className="p-3.5 bg-emerald-50 dark:bg-emerald-950/30 border border-emerald-200 dark:border-emerald-800 rounded-xl text-xs text-emerald-800 dark:text-emerald-300 flex items-center gap-2.5">
           <CheckCircle2 size={16} className="text-emerald-600 shrink-0" />
           <span className="font-semibold">{exportSuccess}</span>
         </div>
       )}
 
-      {/* Categories Grid */}
-      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">
-        {categories.map((cat) => {
-          const Icon = cat.icon;
-          const isSelected = !!selectedCategories[cat.id];
+      {exportError && (
+        <div className="p-3.5 bg-rose-50 dark:bg-rose-950/30 border border-rose-200 dark:border-rose-800 rounded-xl text-xs text-rose-800 dark:text-rose-300 flex items-center gap-2.5">
+          <AlertCircle size={16} className="text-rose-600 shrink-0" />
+          <span className="font-semibold">{exportError}</span>
+        </div>
+      )}
 
-          return (
-            <div
-              key={cat.id}
-              onClick={() => toggleCategory(cat.id)}
-              className={`p-3.5 rounded-xl border transition-all cursor-pointer select-none flex flex-col justify-between gap-2 ${
-                isSelected
-                  ? 'bg-indigo-50/50 dark:bg-indigo-950/20 border-indigo-200 dark:border-indigo-800/80 shadow-2xs'
-                  : 'bg-zinc-50/60 dark:bg-zinc-800/40 border-zinc-200/70 dark:border-zinc-800 opacity-60 hover:opacity-100'
-              }`}
+      {/* Export Configurations & Options Card */}
+      <div className="p-4 sm:p-5 rounded-2xl bg-slate-50 dark:bg-[#1E293B]/40 border border-slate-200/80 dark:border-[#334155]/60 space-y-4">
+        <h3 className="text-xs font-bold uppercase tracking-wider text-slate-500 dark:text-[#94A3B8]">
+          Export Options & Settings
+        </h3>
+
+        <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+          {/* Format Selector */}
+          <div className="space-y-1.5">
+            <label className="block text-xs font-bold text-slate-700 dark:text-slate-300">
+              Export Format
+            </label>
+            <div className="grid grid-cols-3 gap-2">
+              {(['JSON', 'CSV', 'ZIP'] as const).map((fmt) => (
+                <button
+                  key={fmt}
+                  type="button"
+                  onClick={() => setExportFormat(fmt)}
+                  className={`py-2 px-3 rounded-xl text-xs font-bold border transition-all cursor-pointer flex items-center justify-center gap-1.5 ${
+                    exportFormat === fmt
+                      ? 'bg-[#2563EB] dark:bg-[#3B82F6] text-white border-[#2563EB] dark:border-[#60A5FA] shadow-xs'
+                      : 'bg-white dark:bg-[#0F172A] border-slate-200 dark:border-[#334155] text-slate-700 dark:text-slate-300 hover:border-slate-300'
+                  }`}
+                >
+                  {fmt === 'CSV' ? <FileSpreadsheet size={13} /> : fmt === 'ZIP' ? <Archive size={13} /> : <FileJson size={13} />}
+                  <span>{fmt}</span>
+                </button>
+              ))}
+            </div>
+          </div>
+
+          {/* Date Range Selector */}
+          <div className="space-y-1.5">
+            <label className="block text-xs font-bold text-slate-700 dark:text-slate-300">
+              Date Range
+            </label>
+            <select
+              value={dateRange}
+              onChange={(e) => setDateRange(e.target.value as any)}
+              aria-label="Export Date Range"
+              className="w-full px-3 py-2.5 text-xs font-semibold bg-white dark:bg-[#0F172A] border border-slate-200 dark:border-[#334155] rounded-xl text-slate-900 dark:text-[#F8FAFC] focus:outline-none focus:ring-2 focus:ring-[#2563EB]"
             >
-              <div className="flex items-start justify-between gap-2">
-                <div className="flex items-center gap-2">
-                  <div
-                    className={`w-7 h-7 rounded-lg flex items-center justify-center ${
-                      isSelected
-                        ? 'bg-indigo-600 text-white shadow-2xs'
-                        : 'bg-zinc-200 dark:bg-zinc-700 text-zinc-600 dark:text-zinc-300'
-                    }`}
-                  >
-                    <Icon size={14} />
+              <option value="All Time">All Time (Complete Archive)</option>
+              <option value="Last 30 Days">Last 30 Days</option>
+              <option value="Last 90 Days">Last 90 Days</option>
+              <option value="Custom Range">Custom Date Range</option>
+            </select>
+          </div>
+        </div>
+
+        <div className="pt-1">
+          <label className="flex items-center gap-2 text-xs font-medium text-slate-700 dark:text-slate-300 cursor-pointer select-none">
+            <input
+              type="checkbox"
+              checked={includeMetadata}
+              onChange={(e) => setIncludeMetadata(e.target.checked)}
+              className="w-4 h-4 rounded accent-[#2563EB]"
+            />
+            <span>Include metadata header (account identity, platform version, and timestamp)</span>
+          </label>
+        </div>
+      </div>
+
+      {/* Categories Grid */}
+      <div className="space-y-3">
+        <div className="flex items-center justify-between">
+          <h3 className="text-xs font-bold uppercase tracking-wider text-slate-500 dark:text-[#94A3B8]">
+            Select Content & Data Categories ({selectedCount}/{categories.length})
+          </h3>
+          <span className="text-xs font-semibold text-slate-600 dark:text-slate-400 tabular-nums">
+            {totalItemsCount} records selected
+          </span>
+        </div>
+
+        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">
+          {categories.map((cat) => {
+            const Icon = cat.icon;
+            const isSelected = !!selectedCategories[cat.id];
+
+            return (
+              <div
+                key={cat.id}
+                onClick={() => toggleCategory(cat.id)}
+                className={`p-3.5 rounded-2xl border transition-all cursor-pointer select-none flex flex-col justify-between gap-2.5 ${
+                  isSelected
+                    ? 'bg-blue-50/50 dark:bg-blue-950/25 border-blue-200 dark:border-blue-950/60 shadow-2xs'
+                    : 'bg-slate-50/60 dark:bg-[#1E293B]/30 border-slate-200/70 dark:border-[#1E293B] opacity-60 hover:opacity-100'
+                }`}
+              >
+                <div className="flex items-start justify-between gap-2">
+                  <div className="flex items-center gap-2.5">
+                    <div
+                      className={`w-8 h-8 rounded-xl flex items-center justify-center shrink-0 ${
+                        isSelected
+                          ? 'bg-[#2563EB] text-white shadow-2xs'
+                          : 'bg-slate-200 dark:bg-[#334155] text-slate-600 dark:text-slate-300'
+                      }`}
+                    >
+                      <Icon size={15} />
+                    </div>
+                    <div>
+                      <h4 className="text-xs font-bold text-slate-900 dark:text-[#F8FAFC] leading-tight">
+                        {cat.name}
+                      </h4>
+                      <span className="text-[10px] text-slate-500 dark:text-[#94A3B8] font-semibold tabular-nums">
+                        {isCounting ? 'Counting...' : `${cat.count} record${cat.count === 1 ? '' : 's'}`}
+                      </span>
+                    </div>
                   </div>
-                  <div>
-                    <h4 className="text-xs font-bold text-zinc-900 dark:text-zinc-100 leading-tight">
-                      {cat.name}
+
+                  <input
+                    type="checkbox"
+                    checked={isSelected}
+                    onChange={() => {}}
+                    className="w-4 h-4 rounded text-[#2563EB] accent-[#2563EB] cursor-pointer mt-0.5"
+                  />
+                </div>
+
+                <p className="text-[11px] text-slate-500 dark:text-[#94A3B8] line-clamp-2 leading-relaxed">
+                  {cat.description}
+                </p>
+              </div>
+            );
+          })}
+        </div>
+      </div>
+
+      {/* Processing Progress Bar When Exporting */}
+      {isExporting && (
+        <div className="p-4 rounded-2xl bg-blue-50 dark:bg-blue-950/40 border border-blue-200 dark:border-blue-900/50 space-y-2.5 animate-in fade-in duration-150">
+          <div className="flex items-center justify-between text-xs font-bold text-blue-900 dark:text-blue-200">
+            <span className="flex items-center gap-2">
+              <Loader2 size={15} className="animate-spin text-[#2563EB]" />
+              <span>Generating and compressing export archive...</span>
+            </span>
+            <span className="tabular-nums">{exportProgress}%</span>
+          </div>
+          <div className="w-full h-2 rounded-full bg-blue-200 dark:bg-blue-950 overflow-hidden">
+            <div
+              className="h-full bg-[#2563EB] dark:bg-[#60A5FA] transition-all duration-300 rounded-full"
+              style={{ width: `${exportProgress}%` }}
+            />
+          </div>
+        </div>
+      )}
+
+      {/* Action Buttons */}
+      <div className="pt-2 flex flex-col sm:flex-row items-stretch sm:items-center justify-end gap-3">
+        <button
+          type="button"
+          onClick={handleOpenPreview}
+          disabled={isExporting || selectedCount === 0}
+          className="px-4 py-2.5 rounded-xl border border-slate-200 dark:border-[#334155] bg-white dark:bg-[#0F172A] hover:bg-slate-50 dark:hover:bg-[#1E293B] text-slate-700 dark:text-slate-200 text-xs font-bold cursor-pointer transition-colors shadow-2xs flex items-center justify-center gap-2 min-h-[40px] disabled:opacity-40"
+        >
+          <Eye size={15} className="text-slate-500" />
+          <span>Preview Data Archive</span>
+        </button>
+
+        <button
+          type="button"
+          onClick={handleRunExport}
+          disabled={isExporting || selectedCount === 0}
+          className="px-5 py-2.5 rounded-xl bg-[#2563EB] hover:bg-[#1D4ED8] active:scale-98 disabled:opacity-40 text-white text-xs font-bold cursor-pointer transition-all shadow-xs flex items-center justify-center gap-2 min-h-[40px]"
+        >
+          {isExporting ? (
+            <>
+              <Loader2 size={15} className="animate-spin" />
+              <span>Processing Export...</span>
+            </>
+          ) : (
+            <>
+              <Download size={15} />
+              <span>Export Account Data ({exportFormat})</span>
+            </>
+          )}
+        </button>
+      </div>
+
+      {/* Export History Section */}
+      <div className="pt-6 border-t border-slate-100 dark:border-[#1E293B] space-y-4">
+        <div className="flex items-center justify-between">
+          <div className="flex items-center gap-2">
+            <History size={16} className="text-slate-500" />
+            <h3 className="text-xs font-bold uppercase tracking-wider text-slate-700 dark:text-slate-300">
+              Export History & Download Files
+            </h3>
+          </div>
+          <span className="text-xs font-semibold text-slate-500 dark:text-[#94A3B8] tabular-nums">
+            {exportHistory.length} record{exportHistory.length === 1 ? '' : 's'}
+          </span>
+        </div>
+
+        {exportHistory.length === 0 ? (
+          <div className="p-8 rounded-2xl bg-slate-50 dark:bg-[#1E293B]/30 border border-dashed border-slate-200 dark:border-[#334155] text-center space-y-2">
+            <HardDrive size={24} className="mx-auto text-slate-400 opacity-75" />
+            <p className="text-xs font-bold text-slate-700 dark:text-slate-300">
+              No previous export records found
+            </p>
+            <p className="text-[11px] text-slate-500 dark:text-[#94A3B8] max-w-sm mx-auto">
+              Generated data archives will appear here for easy re-downloading or deletion.
+            </p>
+          </div>
+        ) : (
+          <div className="space-y-2.5">
+            {exportHistory.map((rec) => (
+              <div
+                key={rec.id}
+                className="p-4 rounded-2xl bg-slate-50 dark:bg-[#1E293B]/50 border border-slate-200/80 dark:border-[#334155] flex flex-col sm:flex-row sm:items-center justify-between gap-3 transition-all hover:border-slate-300"
+              >
+                <div className="flex items-start sm:items-center gap-3 min-w-0">
+                  <div className="w-10 h-10 rounded-xl bg-emerald-50 dark:bg-emerald-950/40 text-emerald-600 dark:text-emerald-400 flex items-center justify-center shrink-0 border border-emerald-200 dark:border-emerald-900/40">
+                    <CheckCircle2 size={18} />
+                  </div>
+                  <div className="min-w-0">
+                    <h4 className="text-xs sm:text-sm font-bold text-slate-900 dark:text-[#F8FAFC] truncate">
+                      {rec.name}
                     </h4>
-                    <span className="text-[10px] text-zinc-500 dark:text-zinc-400 font-semibold">
-                      {isCounting ? 'Counting...' : `${cat.count} record${cat.count === 1 ? '' : 's'}`}
-                    </span>
+                    <div className="flex flex-wrap items-center gap-2 text-[11px] text-slate-500 dark:text-[#94A3B8] mt-0.5">
+                      <span className="font-semibold">{rec.format}</span>
+                      <span>&bull;</span>
+                      <span>{rec.recordCount} records</span>
+                      <span>&bull;</span>
+                      <span>{rec.fileSize}</span>
+                      <span>&bull;</span>
+                      <span className="text-emerald-600 dark:text-emerald-400 font-bold">{rec.createdAt}</span>
+                    </div>
                   </div>
                 </div>
 
-                <input
-                  type="checkbox"
-                  checked={isSelected}
-                  onChange={() => {}} // Handled by parent container click
-                  className="w-4 h-4 rounded text-indigo-600 accent-indigo-600 cursor-pointer mt-0.5"
-                />
+                <div className="flex items-center gap-2 self-end sm:self-auto shrink-0">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      handleRunExport();
+                    }}
+                    className="px-3 py-1.5 rounded-xl bg-white dark:bg-[#0F172A] hover:bg-slate-100 dark:hover:bg-[#1E293B] border border-slate-200 dark:border-[#334155] text-slate-700 dark:text-slate-200 text-xs font-bold transition-colors cursor-pointer flex items-center gap-1.5 shadow-2xs"
+                    title="Download file again"
+                  >
+                    <Download size={13} />
+                    <span>Download</span>
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={() => setRecordToDelete(rec)}
+                    className="p-2 rounded-xl text-slate-400 hover:text-rose-600 hover:bg-rose-50 dark:hover:bg-rose-950/30 transition-colors cursor-pointer"
+                    title="Delete export record"
+                    aria-label="Delete export record"
+                  >
+                    <Trash2 size={15} />
+                  </button>
+                </div>
               </div>
+            ))}
+          </div>
+        )}
+      </div>
 
-              <p className="text-[11px] text-zinc-500 dark:text-zinc-400 line-clamp-2 leading-relaxed">
-                {cat.description}
-              </p>
+      {/* Delete Confirmation Dialog */}
+      {recordToDelete && (
+        <div
+          className="fixed inset-0 z-60 bg-black/55 backdrop-blur-xs flex items-center justify-center p-4 animate-in fade-in duration-150"
+          onClick={() => setRecordToDelete(null)}
+        >
+          <div
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="delete-export-dialog-title"
+            onClick={(e) => e.stopPropagation()}
+            className="w-full max-w-md rounded-3xl bg-white dark:bg-[#0F172A] border border-slate-200 dark:border-[#1E293B] shadow-2xl p-6 space-y-4 font-['Montserrat',sans-serif]"
+          >
+            <div className="flex items-start gap-3">
+              <div className="w-10 h-10 rounded-xl bg-rose-50 dark:bg-rose-950/40 text-rose-600 dark:text-rose-400 flex items-center justify-center shrink-0">
+                <AlertCircle size={20} />
+              </div>
+              <div className="space-y-1 min-w-0">
+                <h3
+                  id="delete-export-dialog-title"
+                  className="text-sm sm:text-base font-bold text-slate-900 dark:text-[#F8FAFC]"
+                >
+                  Delete Export Record?
+                </h3>
+                <p className="text-xs text-slate-500 dark:text-[#94A3B8] leading-relaxed">
+                  Are you sure you want to remove <span className="font-bold text-slate-900 dark:text-white">"{recordToDelete.name}"</span> from your export history? This action cannot be undone.
+                </p>
+              </div>
             </div>
-          );
-        })}
-      </div>
 
-      {/* Options Row & Action Buttons */}
-      <div className="pt-3 border-t border-zinc-100 dark:border-zinc-800 flex flex-col sm:flex-row items-stretch sm:items-center justify-between gap-4">
-        <label className="flex items-center gap-2 text-xs font-medium text-zinc-700 dark:text-zinc-300 cursor-pointer select-none">
-          <input
-            type="checkbox"
-            checked={includeMetadata}
-            onChange={(e) => setIncludeMetadata(e.target.checked)}
-            className="w-4 h-4 rounded accent-indigo-600"
-          />
-          <span>Include metadata (export date, platform version, and account identity)</span>
-        </label>
-
-        <div className="flex items-center gap-2">
-          <button
-            type="button"
-            onClick={handleOpenPreview}
-            disabled={isExporting || selectedCount === 0}
-            className="px-3.5 py-2.5 rounded-xl border border-zinc-200 dark:border-zinc-700 bg-white dark:bg-zinc-800 hover:bg-zinc-50 dark:hover:bg-zinc-700 text-zinc-700 dark:text-zinc-200 text-xs font-bold cursor-pointer transition-colors shadow-2xs flex items-center justify-center gap-1.5 min-h-[38px] disabled:opacity-40"
-          >
-            <Eye size={14} className="text-zinc-500" />
-            <span>Preview JSON</span>
-          </button>
-
-          <button
-            type="button"
-            onClick={handleDownloadJSON}
-            disabled={isExporting || selectedCount === 0}
-            className="flex-1 sm:flex-initial px-4 py-2.5 rounded-xl bg-indigo-600 hover:bg-indigo-700 active:scale-98 disabled:opacity-40 text-white text-xs font-bold cursor-pointer transition-all shadow-xs flex items-center justify-center gap-2 min-h-[38px]"
-          >
-            {isExporting ? (
-              <>
-                <Loader2 size={14} className="animate-spin" />
-                <span>Exporting Data...</span>
-              </>
-            ) : (
-              <>
-                <Download size={14} />
-                <span>Export Data (.JSON)</span>
-              </>
-            )}
-          </button>
+            <div className="flex items-center justify-end gap-2.5 pt-2">
+              <button
+                type="button"
+                onClick={() => setRecordToDelete(null)}
+                className="px-4 py-2 rounded-xl text-xs font-semibold text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-[#1E293B] cursor-pointer transition-colors"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                onClick={() => handleDeleteRecord(recordToDelete)}
+                className="px-4 py-2 rounded-xl text-xs font-bold bg-rose-600 hover:bg-rose-700 text-white cursor-pointer shadow-xs flex items-center gap-1.5"
+              >
+                <Trash2 size={13} />
+                <span>Delete Record</span>
+              </button>
+            </div>
+          </div>
         </div>
-      </div>
+      )}
 
       {/* Preview JSON Modal */}
       {showPreviewModal && previewData && (
         <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/60 backdrop-blur-xs animate-in fade-in duration-150">
-          <div className="bg-white dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-800 rounded-2xl w-full max-w-2xl max-h-[85vh] shadow-2xl flex flex-col overflow-hidden">
-            {/* Modal Header */}
-            <div className="px-5 py-4 border-b border-zinc-100 dark:border-zinc-800 flex items-center justify-between">
-              <div className="flex items-center gap-2">
-                <FileJson className="w-5 h-5 text-indigo-600" />
+          <div className="bg-white dark:bg-[#0F172A] border border-slate-200 dark:border-[#1E293B] rounded-3xl w-full max-w-2xl max-h-[85vh] shadow-2xl flex flex-col overflow-hidden">
+            <div className="px-5 py-4 border-b border-slate-100 dark:border-[#1E293B] flex items-center justify-between">
+              <div className="flex items-center gap-2.5">
+                <FileJson className="w-5 h-5 text-[#2563EB]" />
                 <div>
-                  <h3 className="text-sm font-bold text-zinc-900 dark:text-zinc-100">
-                    Export Data Preview
+                  <h3 className="text-sm font-bold text-slate-900 dark:text-[#F8FAFC]">
+                    Data Archive Preview
                   </h3>
-                  <p className="text-[11px] text-zinc-500">
+                  <p className="text-[11px] text-slate-500 dark:text-[#94A3B8]">
                     {totalItemsCount} total records across {selectedCount} categories
                   </p>
                 </div>
@@ -602,30 +935,28 @@ export const ExportDataSection: React.FC<ExportDataSectionProps> = ({
               <button
                 type="button"
                 onClick={() => setShowPreviewModal(false)}
-                className="p-1.5 rounded-lg text-zinc-400 hover:text-zinc-700 hover:bg-zinc-100 dark:hover:bg-zinc-800 cursor-pointer"
+                className="p-1.5 rounded-lg text-slate-400 hover:text-slate-700 hover:bg-slate-100 dark:hover:bg-[#1E293B] cursor-pointer transition-colors"
               >
                 <X size={18} />
               </button>
             </div>
 
-            {/* Modal Code Viewer */}
-            <div className="p-4 flex-1 overflow-auto bg-zinc-950 text-zinc-200 font-mono text-xs">
+            <div className="p-4 flex-1 overflow-auto bg-slate-950 text-slate-200 font-mono text-xs">
               <pre className="whitespace-pre-wrap break-words">
                 {JSON.stringify(previewData, null, 2)}
               </pre>
             </div>
 
-            {/* Modal Footer */}
-            <div className="px-5 py-3.5 border-t border-zinc-100 dark:border-zinc-800 bg-zinc-50 dark:bg-zinc-900 flex items-center justify-between gap-3">
+            <div className="px-5 py-3.5 border-t border-slate-100 dark:border-[#1E293B] bg-slate-50 dark:bg-[#0F172A] flex items-center justify-between gap-3">
               <button
                 type="button"
                 onClick={handleCopyJSON}
-                className="px-3 py-1.5 rounded-lg border border-zinc-200 dark:border-zinc-700 bg-white dark:bg-zinc-800 hover:bg-zinc-50 text-zinc-700 dark:text-zinc-200 text-xs font-semibold cursor-pointer flex items-center gap-1.5"
+                className="px-3.5 py-2 rounded-xl border border-slate-200 dark:border-[#334155] bg-white dark:bg-[#1E293B] hover:bg-slate-100 text-slate-700 dark:text-slate-200 text-xs font-semibold cursor-pointer flex items-center gap-1.5"
               >
                 {copiedPreview ? (
                   <>
                     <Check size={14} className="text-emerald-500" />
-                    <span>Copied to Clipboard!</span>
+                    <span>Copied!</span>
                   </>
                 ) : (
                   <>
@@ -639,7 +970,7 @@ export const ExportDataSection: React.FC<ExportDataSectionProps> = ({
                 <button
                   type="button"
                   onClick={() => setShowPreviewModal(false)}
-                  className="px-3.5 py-1.5 rounded-lg text-xs font-semibold text-zinc-600 dark:text-zinc-400 hover:text-zinc-900 cursor-pointer"
+                  className="px-3.5 py-2 rounded-xl text-xs font-semibold text-slate-600 dark:text-slate-400 hover:text-slate-900 cursor-pointer"
                 >
                   Close
                 </button>
@@ -647,12 +978,12 @@ export const ExportDataSection: React.FC<ExportDataSectionProps> = ({
                   type="button"
                   onClick={() => {
                     setShowPreviewModal(false);
-                    handleDownloadJSON();
+                    handleRunExport();
                   }}
-                  className="px-4 py-1.5 rounded-lg bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-bold cursor-pointer flex items-center gap-1.5 shadow-xs"
+                  className="px-4 py-2 rounded-xl bg-[#2563EB] hover:bg-[#1D4ED8] text-white text-xs font-bold cursor-pointer flex items-center gap-1.5 shadow-xs"
                 >
                   <Download size={14} />
-                  <span>Download Now</span>
+                  <span>Download Archive</span>
                 </button>
               </div>
             </div>

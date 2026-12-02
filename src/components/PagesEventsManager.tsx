@@ -1,5 +1,5 @@
 import React, { useState, useEffect, useMemo } from 'react';
-import { motion } from 'motion/react';
+import { motion, AnimatePresence } from 'motion/react';
 import {
   Plus,
   Trash2,
@@ -42,7 +42,11 @@ import {
   CreditCard,
   Tag,
   Truck,
-  ArrowLeft
+  ArrowLeft,
+  CheckSquare,
+  Square,
+  Share2,
+  Copy
 } from 'lucide-react';
 import { User as FirebaseUser } from 'firebase/auth';
 import {
@@ -60,12 +64,12 @@ import { PageItem, EventItem, SubTab, QuotaTierName, UserProfile, ProductItem, C
 import { QUOTA_TIERS, getQuotaResetDate, isQuotaLimitExceeded } from '../data/quotaTiers';
 import { readFileAsOptimizedDataUrl, optimizePayloadForFirestore } from '../utils/imageHelper';
 import { handleFirestoreError, OperationType, isPermissionDeniedError, calculateDaysRemaining } from '../utils/firestoreHelper';
-import { getVideoThumbnail } from '../utils/videoHelper';
+import UpgradePlanButton from './UpgradePlanButton';
 import { logActivity } from '../utils/activityLogger';
+import { getCompactDateTime, parseDate, getPublishedAndEditedDateTime } from '../utils/dateHelper';
 import { HighlightText } from './HighlightText';
-import ItemDetailModal from './ItemDetailModal';
-import { getTagStyle } from '../utils/tagHelper';
-import { ItemCardSkeletonGrid } from './ItemCard';
+import { getUserCollaborationRole } from '../utils/collaborationHelper';
+import PageEventDetailView from './PageEventDetailView';
 
 
 interface PagesEventsManagerProps {
@@ -203,6 +207,18 @@ export function ViewShoppingModal({
                 </span>
               )}
             </div>
+
+            {(() => {
+              const { publishedText, editedText } = getPublishedAndEditedDateTime(product);
+              if (!publishedText && !editedText) return null;
+              return (
+                <div className="flex flex-wrap items-center gap-x-3 gap-y-0.5 text-xs text-zinc-500 dark:text-zinc-400 pt-1 tabular-nums">
+                  {publishedText && <span>Published: {publishedText}</span>}
+                  {publishedText && editedText && <span aria-hidden="true">&middot;</span>}
+                  {editedText && <span>Edited: {editedText}</span>}
+                </div>
+              );
+            })()}
           </div>
 
           {/* DESCRIPTION */}
@@ -631,6 +647,7 @@ export default function PagesEventsManager({
   const [items, setItems] = useState<any[]>([]);
   const [deletedItems, setDeletedItems] = useState<any[]>([]);
   const [loading, setLoading] = useState(true);
+  const [fetchError, setFetchError] = useState<string | null>(null);
   const [searchQuery, setSearchQuery] = useState('');
 
   // Modals
@@ -639,6 +656,7 @@ export default function PagesEventsManager({
   const [showDeletedModal, setShowDeletedModal] = useState(false);
   const [selectedViewItem, setSelectedViewItem] = useState<any | null>(null);
   const [visibilityModalItem, setVisibilityModalItem] = useState<any | null>(null);
+  const [checkoutProduct, setCheckoutProduct] = useState<{ product: ProductItem; quantity: number } | null>(null);
 
   // Active dropdown menu ID
   const [activeMenuId, setActiveMenuId] = useState<string | null>(null);
@@ -670,18 +688,29 @@ export default function PagesEventsManager({
   const fetchItems = async () => {
     if (!currentUser) return;
     setLoading(true);
+    setFetchError(null);
     try {
       const colRef = collection(db, 'users', currentUser.uid, activeColName);
       const snap = await getDocs(colRef);
       const list = snap.docs.map((d) => ({ id: d.id, ...d.data() }));
       setItems(list);
+      try {
+        localStorage.setItem(`dmm_local_${activeColName}_${currentUser.uid}`, JSON.stringify(list));
+      } catch {}
     } catch (err: any) {
       console.warn('Failed to load cloud items:', err);
       // Fallback to local storage if permission denied or offline
+      let loadedLocal = false;
       try {
         const raw = localStorage.getItem(`dmm_local_${activeColName}_${currentUser.uid}`);
-        if (raw) setItems(JSON.parse(raw));
+        if (raw) {
+          setItems(JSON.parse(raw));
+          loadedLocal = true;
+        }
       } catch {}
+      if (!loadedLocal && !isPermissionDeniedError(err)) {
+        setFetchError(`Unable to load ${isPages ? 'pages' : isEvents ? 'events' : 'items'}. Please try again.`);
+      }
     } finally {
       setLoading(false);
     }
@@ -694,6 +723,9 @@ export default function PagesEventsManager({
       const snap = await getDocs(colRef);
       const list = snap.docs.map((d) => ({ id: d.id, ...d.data() }));
       setDeletedItems(list);
+      try {
+        localStorage.setItem(`dmm_local_${deletedColName}_${currentUser.uid}`, JSON.stringify(list));
+      } catch {}
     } catch (err: any) {
       console.warn('Failed to load deleted cloud items:', err);
       try {
@@ -742,6 +774,7 @@ export default function PagesEventsManager({
 
   const handleCloseViewItem = () => {
     setSelectedViewItem(null);
+    setCheckoutProduct(null);
     if (window.location.hash.startsWith('#page=') || window.location.hash.startsWith('#event=')) {
       window.history.replaceState(null, '', window.location.pathname);
     }
@@ -805,7 +838,7 @@ export default function PagesEventsManager({
   };
 
   // Restore from Trash
-  const handleRestoreItem = async (item: any) => {
+  const handleRestoreItem = async (item: any, silent = false) => {
     if (!currentUser) return;
     const itemToRestore = {
       ...item,
@@ -826,12 +859,19 @@ export default function PagesEventsManager({
     setDeletedItems((prev) => prev.filter((i) => i.id !== item.id));
     setItems((prev) => [itemToRestore, ...prev.filter((i) => i.id !== item.id)]);
 
-    onActionNotice(`${isPages ? 'Page' : 'Event'} "${item.title || 'Item'}" restored successfully!`);
+    try {
+      const curList = [itemToRestore, ...items.filter((i) => i.id !== item.id)];
+      localStorage.setItem(`dmm_local_${activeColName}_${currentUser.uid}`, JSON.stringify(curList));
+    } catch {}
+
+    if (!silent) {
+      onActionNotice(`${isPages ? 'Page' : 'Event'} "${item.title || 'Item'}" restored successfully!`);
+    }
     if (onRefreshData) onRefreshData();
   };
 
   // Permanent Delete
-  const handlePermanentDelete = async (item: any) => {
+  const handlePermanentDelete = async (item: any, silent = false) => {
     if (!currentUser) return;
     try {
       await deleteDoc(doc(db, 'users', currentUser.uid, deletedColName, item.id));
@@ -840,7 +880,21 @@ export default function PagesEventsManager({
     }
 
     setDeletedItems((prev) => prev.filter((i) => i.id !== item.id));
-    onActionNotice(`${isPages ? 'Page' : 'Event'} permanently deleted.`);
+    if (!silent) {
+      onActionNotice(`${isPages ? 'Page' : 'Event'} permanently deleted.`);
+    }
+  };
+
+  const handleShareItemLink = async (item: any) => {
+    setActiveMenuId(null);
+    const slug = item.username || item.pageUsername || item.id;
+    const url = `${window.location.origin}${window.location.pathname}#${isPages ? 'page' : 'event'}=${encodeURIComponent(item.id || slug)}`;
+    try {
+      await navigator.clipboard.writeText(url);
+      onActionNotice(`${isPages ? 'Page' : 'Event'} link copied to clipboard!`);
+    } catch {
+      onActionNotice(`${isPages ? 'Page' : 'Event'} link: ${url}`);
+    }
   };
 
   // Toggle Remind Me for Event
@@ -900,28 +954,52 @@ export default function PagesEventsManager({
     onActionNotice(`Visibility updated to "${newVisibility}" for ${isPages ? 'Page' : 'Event'}.`);
   };
 
-  const filteredItems = items.filter((it) => {
-    if (!searchQuery.trim()) return true;
-    const q = searchQuery.toLowerCase();
-    return (
-      it.title?.toLowerCase().includes(q) ||
-      it.description?.toLowerCase().includes(q) ||
-      it.visibility?.toLowerCase().includes(q) ||
-      it.username?.toLowerCase().includes(q) ||
-      it.pageUsername?.toLowerCase().includes(q) ||
-      it.creatorUsername?.toLowerCase().includes(q)
-    );
-  });
+  const filteredItems = useMemo(() => {
+    const q = searchQuery.trim().toLowerCase();
+    if (!q) return items;
+    return items.filter((it) => {
+      const tagsStr = Array.isArray(it.tags) ? it.tags.join(' ').toLowerCase() : '';
+      const categoryStr = String(it.category || '').toLowerCase();
+      const ownerOrOrganizer = [
+        it.creatorDisplayName,
+        it.ownerName,
+        it.owner,
+        it.organizer,
+        it.creatorUsername,
+        it.username,
+        it.pageUsername
+      ]
+        .filter(Boolean)
+        .join(' ')
+        .toLowerCase();
+      const locationStr = [it.eventLocation, it.location, it.pageLocation]
+        .filter(Boolean)
+        .join(' ')
+        .toLowerCase();
+
+      return (
+        String(it.title || '').toLowerCase().includes(q) ||
+        String(it.description || '').toLowerCase().includes(q) ||
+        String(it.visibility || '').toLowerCase().includes(q) ||
+        categoryStr.includes(q) ||
+        tagsStr.includes(q) ||
+        ownerOrOrganizer.includes(q) ||
+        locationStr.includes(q)
+      );
+    });
+  }, [items, searchQuery]);
 
   if (selectedViewItem) {
     return (
-      <div className="flex-1 flex flex-col h-full min-h-0 bg-zinc-100 dark:bg-zinc-950 overflow-hidden relative">
-        <ViewItemDetailModal
+      <div className="flex-1 flex flex-col h-full min-h-0 bg-slate-50 dark:bg-[#09090B] overflow-hidden relative">
+        <PageEventDetailView
           type={type}
           item={selectedViewItem}
+          allItems={items}
           currentUser={currentUser}
           currentUserProfile={currentUserProfile}
           onClose={handleCloseViewItem}
+          onSelectItem={handleSelectViewItem}
           onEdit={() => {
             const it = selectedViewItem;
             setItemToEdit(it);
@@ -934,6 +1012,8 @@ export default function PagesEventsManager({
           }}
           onActionNotice={onActionNotice}
           onRefreshData={onRefreshData}
+          onDeleteMain={(it) => handleMoveToTrash(it)}
+          onOpenCheckout={(product, quantity) => setCheckoutProduct({ product, quantity })}
         />
 
         {/* CREATE / EDIT MODAL FROM DETAIL VIEW */}
@@ -976,352 +1056,423 @@ export default function PagesEventsManager({
             onSave={(newVisibility) => handleSaveVisibility(visibilityModalItem.id, newVisibility)}
           />
         )}
+
+        {/* CHECKOUT MODAL FROM INLINE PRODUCT VIEW */}
+        {checkoutProduct && (
+          <CheckoutModal
+            currentUser={currentUser}
+            currentUserProfile={currentUserProfile}
+            directProduct={checkoutProduct.product}
+            directQuantity={checkoutProduct.quantity}
+            onClose={() => setCheckoutProduct(null)}
+            onSuccess={(order) => {
+              const title = order.items?.[0]?.title || checkoutProduct.product.title || 'item';
+              setCheckoutProduct(null);
+              onActionNotice(`Order placed successfully for "${title}"!`);
+              window.dispatchEvent(new Event('dmm-order-placed'));
+            }}
+          />
+        )}
       </div>
     );
   }
 
+  const sectionLabelPlural = isPages ? 'Pages' : isEvents ? 'Events' : 'Products';
+  const sectionLabelSingular = isPages ? 'Page' : isEvents ? 'Event' : 'Product';
+  const createTooltip = `Create ${sectionLabelSingular}`;
+  const deletedTooltip = `Deleted ${sectionLabelPlural}`;
+
   return (
-    <div className="flex-1 flex flex-col h-full min-h-0 bg-zinc-100 dark:bg-zinc-950 overflow-hidden">
-      {/* Top Section Header */}
-      <div className="bg-white dark:bg-zinc-900 border-b border-zinc-200/90 dark:border-zinc-800 px-4 sm:px-6 py-4 flex flex-col lg:flex-row lg:items-center lg:justify-between gap-3 shrink-0">
-        <div>
-          <div className="flex items-center gap-2">
-            <div className="w-8 h-8 rounded-xl bg-zinc-900 dark:bg-zinc-800 text-white flex items-center justify-center font-bold shadow-2xs">
-              {isPages ? <Layers size={17} /> : <Calendar size={17} />}
+    <div className="flex-1 flex flex-col h-full min-h-0 bg-slate-50 dark:bg-[#09090B] overflow-hidden theme-chrome-transition">
+      {/* Top Section Header & Toolbar */}
+      <div className="bg-white dark:bg-[#0F172A] border-b border-slate-200 dark:border-[#1E293B] px-4 sm:px-6 py-4 shrink-0 theme-chrome-transition">
+        <div className="max-w-7xl mx-auto flex flex-col gap-3.5">
+          {/* Section Title Row */}
+          <div className="flex items-center gap-3 min-w-0">
+            <div className="w-9 h-9 rounded-xl bg-[#EFF6FF] dark:bg-[#1E3A8A]/40 border border-[#BFDBFE] dark:border-[#3B82F6]/30 text-[#2563EB] dark:text-[#60A5FA] flex items-center justify-center shrink-0">
+              {isPages ? <Layers size={18} /> : isEvents ? <Calendar size={18} /> : <ShoppingCart size={18} />}
             </div>
-            <div>
-              <h1 className="text-lg sm:text-xl font-black text-zinc-900 dark:text-zinc-50 leading-tight">
-                {isPages ? 'Pages' : 'Events'}
+            <div className="min-w-0">
+              <h1 className="text-lg sm:text-xl font-extrabold text-[#0F172A] dark:text-[#F8FAFC] leading-tight tracking-tight">
+                {sectionLabelPlural}
               </h1>
-              <p className="text-xs text-zinc-500 dark:text-zinc-400 font-medium">
+              <p className="text-xs text-[#64748B] dark:text-[#94A3B8] font-medium truncate">
                 {isPages
-                  ? 'Manage your custom workspace pages, publication statuses, and linked media'
-                  : 'Organize schedule timelines, public broadcasts, and live gatherings'}
+                  ? 'Organize and manage your custom workspace pages, visibility, and linked media'
+                  : isEvents
+                  ? 'Schedule and manage your community events, locations, and live broadcasts'
+                  : 'Manage your storefront listings and product catalog'}
               </p>
             </div>
           </div>
-        </div>
 
-        {/* Header Action Buttons & Search: Responsive for Mobile, Tablet, and Desktop */}
-        <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2 sm:gap-2.5 w-full lg:w-auto">
-          {/* Search bar: Visible & responsive across all screen sizes */}
-          <div className="relative w-full sm:w-48 md:w-56 shrink-0">
-            <input
-              type="text"
-              placeholder={`Search ${isPages ? 'pages' : 'events'}...`}
-              value={searchQuery}
-              onChange={(e) => setSearchQuery(e.target.value)}
-              className="w-full pl-8 pr-7 py-2 text-xs bg-zinc-50 dark:bg-zinc-800 border border-zinc-200 dark:border-zinc-700 rounded-xl focus:outline-none focus:ring-2 focus:ring-zinc-900 dark:focus:ring-zinc-100 text-zinc-900 dark:text-zinc-100 placeholder:text-zinc-400 dark:placeholder:text-zinc-500 min-h-[44px] sm:min-h-0"
-            />
-            <Search size={14} className="absolute left-2.5 top-1/2 -translate-y-1/2 text-zinc-400 dark:text-zinc-500 pointer-events-none" />
-            {searchQuery && (
+          {/* Horizontal Toolbar: 1. Search -> 2. Create (icon-only) -> 3. Deleted (icon-only) */}
+          <div className="flex items-center gap-2 sm:gap-2.5 w-full">
+            {/* 1. Search Input */}
+            <div className="relative flex-1 min-w-0">
+              <Search
+                size={15}
+                className="absolute left-3 top-1/2 -translate-y-1/2 text-[#64748B] dark:text-[#94A3B8] pointer-events-none"
+              />
+              <input
+                type="text"
+                id={`search-${type.toLowerCase()}-input`}
+                placeholder={`Search ${sectionLabelPlural}...`}
+                aria-label={`Search ${sectionLabelPlural}`}
+                value={searchQuery}
+                onChange={(e) => setSearchQuery(e.target.value)}
+                className="w-full h-10 pl-9 pr-9 text-xs sm:text-sm bg-slate-50 dark:bg-[#1E293B] border border-slate-200 dark:border-[#334155] rounded-xl text-[#0F172A] dark:text-[#F8FAFC] placeholder:text-[#64748B] dark:placeholder:text-[#94A3B8] focus:outline-none focus:ring-2 focus:ring-[#2563EB] dark:focus:ring-[#60A5FA] focus:border-transparent transition-all"
+              />
+              {searchQuery && (
+                <button
+                  type="button"
+                  onClick={() => setSearchQuery('')}
+                  className="absolute right-2 top-1/2 -translate-y-1/2 p-1 rounded-lg text-[#64748B] dark:text-[#94A3B8] hover:text-[#0F172A] dark:hover:text-[#F8FAFC] hover:bg-slate-200/70 dark:hover:bg-[#334155] transition-colors cursor-pointer"
+                  aria-label={`Clear ${sectionLabelPlural.toLowerCase()} search`}
+                  title="Clear search"
+                >
+                  <X size={14} />
+                </button>
+              )}
+            </div>
+
+            {/* 2. Create Button (Icon-only) */}
+            <div className="relative group/create shrink-0">
               <button
                 type="button"
-                onClick={() => setSearchQuery('')}
-                className="absolute right-2 top-1/2 -translate-y-1/2 text-zinc-400 dark:text-zinc-500 hover:text-zinc-600 dark:hover:text-zinc-300 p-1 cursor-pointer"
-                title="Clear search"
+                id={`btn-create-${type.toLowerCase()}`}
+                onClick={handleOpenCreateModal}
+                aria-label={createTooltip}
+                title={createTooltip}
+                className="h-10 w-10 min-w-[40px] rounded-xl border border-[#BFDBFE] dark:border-[#3B82F6]/40 bg-[#EFF6FF] dark:bg-[#1E3A8A]/40 hover:bg-[#DBEAFE] dark:hover:bg-[#1E3A8A]/70 text-[#2563EB] dark:text-[#60A5FA] flex items-center justify-center transition-all duration-150 cursor-pointer active:scale-95 focus:outline-none focus-visible:ring-2 focus-visible:ring-[#2563EB] dark:focus-visible:ring-[#60A5FA] shadow-2xs"
               >
-                <X size={13} />
+                <Plus size={18} className="stroke-[2.25]" />
               </button>
-            )}
-          </div>
+              <span
+                role="tooltip"
+                className="pointer-events-none opacity-0 translate-y-1 group-hover/create:opacity-100 group-hover/create:translate-y-0 group-focus-within/create:opacity-100 group-focus-within/create:translate-y-0 transition-all duration-150 absolute right-0 top-full mt-2 z-40 px-2.5 py-1 rounded-lg text-[11px] font-semibold whitespace-nowrap bg-white dark:bg-[#1E293B] text-[#0F172A] dark:text-[#F8FAFC] border border-slate-200 dark:border-[#334155] shadow-md"
+              >
+                {createTooltip}
+              </span>
+            </div>
 
-          <div className="grid grid-cols-2 sm:flex items-center gap-2 sm:gap-2.5 w-full sm:w-auto shrink-0">
-            <button
-              type="button"
-              id={`btn-deleted-${type.toLowerCase()}`}
-              onClick={() => {
-                fetchDeletedItems();
-                setShowDeletedModal(true);
-              }}
-              className="w-full sm:w-auto px-3.5 py-2 text-xs font-bold rounded-xl border border-zinc-200 dark:border-zinc-700 bg-white dark:bg-zinc-800 hover:bg-zinc-50 dark:hover:bg-zinc-700 text-zinc-700 dark:text-zinc-300 transition-colors cursor-pointer flex items-center justify-center gap-1.5 shadow-2xs min-h-[44px] whitespace-nowrap"
-            >
-              <Trash2 size={14} className="text-zinc-500 dark:text-zinc-400 shrink-0" />
-              <span className="truncate">Deleted {isPages ? 'Pages' : 'Events'}</span>
-              {deletedItems.length > 0 && (
-                <span className="px-1.5 py-0.2 rounded-full text-[10px] font-black bg-rose-100 dark:bg-rose-950/40 text-rose-800 dark:text-rose-400 shrink-0">
-                  {deletedItems.length}
-                </span>
-              )}
-            </button>
-
-            <button
-              type="button"
-              id={`btn-create-${type.toLowerCase()}`}
-              onClick={handleOpenCreateModal}
-              className="w-full sm:w-auto px-4 py-2 text-xs font-black rounded-xl bg-zinc-900 dark:bg-zinc-800 hover:bg-zinc-800 dark:hover:bg-zinc-700 text-white dark:text-zinc-200 transition-all cursor-pointer flex items-center justify-center gap-1.5 shadow-xs active:scale-98 min-h-[44px] whitespace-nowrap"
-            >
-              <Plus size={15} className="shrink-0" />
-              <span className="truncate">Create {isPages ? 'Page' : 'Event'}</span>
-            </button>
+            {/* 3. Deleted Button (Icon-only) */}
+            <div className="relative group/deleted shrink-0">
+              <button
+                type="button"
+                id={`btn-deleted-${type.toLowerCase()}`}
+                onClick={() => {
+                  fetchDeletedItems();
+                  setShowDeletedModal(true);
+                }}
+                aria-label={deletedTooltip}
+                title={deletedTooltip}
+                className="h-10 w-10 min-w-[40px] rounded-xl border border-slate-200 dark:border-[#334155] bg-slate-100 dark:bg-[#1E293B] hover:bg-slate-200 dark:hover:bg-[#334155] text-[#475569] dark:text-[#CBD5E1] hover:text-[#0F172A] dark:hover:text-[#F8FAFC] flex items-center justify-center transition-all duration-150 cursor-pointer active:scale-95 focus:outline-none focus-visible:ring-2 focus-visible:ring-[#2563EB] dark:focus-visible:ring-[#60A5FA] shadow-2xs"
+              >
+                <Trash2 size={17} />
+              </button>
+              <span
+                role="tooltip"
+                className="pointer-events-none opacity-0 translate-y-1 group-hover/deleted:opacity-100 group-hover/deleted:translate-y-0 group-focus-within/deleted:opacity-100 group-focus-within/deleted:translate-y-0 transition-all duration-150 absolute right-0 top-full mt-2 z-40 px-2.5 py-1 rounded-lg text-[11px] font-semibold whitespace-nowrap bg-white dark:bg-[#1E293B] text-[#0F172A] dark:text-[#F8FAFC] border border-slate-200 dark:border-[#334155] shadow-md"
+              >
+                {deletedTooltip}
+              </span>
+            </div>
           </div>
         </div>
       </div>
 
       {/* Main Content Area */}
       <div className="flex-1 overflow-y-auto p-4 sm:p-6 min-h-0">
-        {loading ? (
-          <div className="h-64 flex flex-col items-center justify-center gap-3">
-            <Loader2 size={28} className="animate-spin text-zinc-400" />
-            <p className="text-xs text-zinc-500 font-medium">Loading {type.toLowerCase()}...</p>
-          </div>
-        ) : filteredItems.length === 0 ? (
-          /* Blank Page / Empty State */
-          <div className="h-full min-h-[380px] flex flex-col items-center justify-center p-8 bg-white dark:bg-zinc-900 border border-dashed border-zinc-300 dark:border-zinc-800 rounded-3xl text-center max-w-2xl mx-auto shadow-2xs">
-            <div className="w-16 h-16 rounded-3xl bg-zinc-100 dark:bg-zinc-800 text-zinc-400 dark:text-zinc-500 flex items-center justify-center mb-4 shadow-inner">
-              {isPages ? <Layers size={32} /> : (isEvents ? <Calendar size={32} /> : <ShoppingCart size={32} />)}
+        <div className="max-w-7xl mx-auto h-full">
+          {loading ? (
+            <div className="h-64 flex flex-col items-center justify-center gap-3">
+              <Loader2 size={26} className="animate-spin text-[#2563EB] dark:text-[#60A5FA]" />
+              <p className="text-xs text-[#64748B] dark:text-[#94A3B8] font-medium">
+                Loading {sectionLabelPlural.toLowerCase()}...
+              </p>
             </div>
-            <h3 className="text-base sm:text-lg font-black text-zinc-900 dark:text-zinc-50">
-              No {isPages ? 'Pages' : (isEvents ? 'Events' : 'Products')} Created Yet
-            </h3>
-            <p className="text-xs sm:text-sm text-zinc-500 dark:text-zinc-400 max-w-md mt-1.5 leading-relaxed">
-              {isPages
-                ? 'Create a custom page to group your Videos, Shorts, Showbiz News, Photos, Polls, and Quizzes in one organized space.'
-                : (isEvents ? 'Schedule a public or private event to keep your community updated with upcoming live sessions and announcements.' 
-                            : 'Create a product listing to showcase items for sale to your community.')}
-            </p>
-            <button
-              type="button"
-              onClick={handleOpenCreateModal}
-              className="mt-6 px-5 py-2.5 text-xs font-black rounded-xl bg-zinc-900 dark:bg-zinc-800 hover:bg-zinc-800 dark:hover:bg-zinc-700 text-white dark:text-zinc-200 transition-all cursor-pointer flex items-center gap-2 shadow-xs active:scale-98"
-            >
-              <Plus size={16} />
-              <span>Create Your First {isPages ? 'Page' : (isEvents ? 'Event' : 'Product')}</span>
-            </button>
-          </div>
-        ) : (
-          /* Cards Grid */
-          <motion.div
-            key={`${type}-${searchQuery}`}
-            initial="hidden"
-            animate="show"
-            variants={{
-              hidden: { opacity: 0 },
-              show: {
-                opacity: 1,
-                transition: {
-                  staggerChildren: 0.04,
-                  delayChildren: 0.02
+          ) : fetchError ? (
+            <div className="min-h-[320px] flex flex-col items-center justify-center p-8 bg-white dark:bg-[#0F172A] border border-slate-200 dark:border-[#1E293B] rounded-2xl text-center max-w-xl mx-auto">
+              <div className="w-12 h-12 rounded-2xl bg-rose-50 dark:bg-rose-950/40 text-rose-600 dark:text-rose-400 border border-rose-200 dark:border-rose-900/50 flex items-center justify-center mb-3">
+                <AlertCircle size={22} />
+              </div>
+              <h3 className="text-base font-bold text-[#0F172A] dark:text-[#F8FAFC]">
+                Failed to load {sectionLabelPlural.toLowerCase()}
+              </h3>
+              <p className="text-xs text-[#64748B] dark:text-[#94A3B8] mt-1 max-w-sm">
+                {fetchError}
+              </p>
+              <button
+                type="button"
+                onClick={fetchItems}
+                className="mt-4 inline-flex items-center gap-1.5 px-4 py-2 text-xs font-semibold rounded-xl bg-[#2563EB] hover:bg-[#1D4ED8] text-white transition-colors cursor-pointer"
+              >
+                <RefreshCw size={14} />
+                <span>Retry</span>
+              </button>
+            </div>
+          ) : items.length === 0 ? (
+            /* Empty Workspace State (No duplicate Create or Deleted buttons) */
+            <div className="min-h-[340px] flex flex-col items-center justify-center p-8 bg-white dark:bg-[#0F172A] border border-dashed border-slate-300 dark:border-[#334155] rounded-2xl text-center max-w-xl mx-auto">
+              <div className="w-14 h-14 rounded-2xl bg-[#EFF6FF] dark:bg-[#1E3A8A]/30 border border-[#BFDBFE] dark:border-[#3B82F6]/30 text-[#2563EB] dark:text-[#60A5FA] flex items-center justify-center mb-4">
+                {isPages ? <Layers size={28} /> : isEvents ? <Calendar size={28} /> : <ShoppingCart size={28} />}
+              </div>
+              <h3 className="text-base sm:text-lg font-bold text-[#0F172A] dark:text-[#F8FAFC]">
+                No {sectionLabelPlural} Created Yet
+              </h3>
+              <p className="text-xs sm:text-sm text-[#64748B] dark:text-[#94A3B8] max-w-md mt-1.5 leading-relaxed">
+                {isPages
+                  ? 'Use the + button in the toolbar above to create a page and organize your videos, shorts, news, photos, polls, and quizzes.'
+                  : isEvents
+                  ? 'Use the + button in the toolbar above to schedule an event with dates, locations, and community reminders.'
+                  : 'Use the + button in the toolbar above to add a product listing to your catalog.'}
+              </p>
+            </div>
+          ) : filteredItems.length === 0 ? (
+            /* No Search Results State */
+            <div className="min-h-[300px] flex flex-col items-center justify-center p-8 bg-white dark:bg-[#0F172A] border border-dashed border-slate-300 dark:border-[#334155] rounded-2xl text-center max-w-xl mx-auto">
+              <div className="w-12 h-12 rounded-2xl bg-slate-100 dark:bg-[#1E293B] border border-slate-200 dark:border-[#334155] text-[#64748B] dark:text-[#94A3B8] flex items-center justify-center mb-3">
+                <Search size={22} />
+              </div>
+              <h3 className="text-base font-bold text-[#0F172A] dark:text-[#F8FAFC]">
+                No matching {sectionLabelPlural.toLowerCase()} found
+              </h3>
+              <p className="text-xs sm:text-sm text-[#64748B] dark:text-[#94A3B8] max-w-md mt-1">
+                No {sectionLabelPlural.toLowerCase()} matched &ldquo;{searchQuery}&rdquo;. Try a different keyword or clear the search filter.
+              </p>
+              <button
+                type="button"
+                onClick={() => setSearchQuery('')}
+                className="mt-4 inline-flex items-center gap-1.5 px-4 py-2 text-xs font-semibold rounded-xl bg-slate-100 dark:bg-[#1E293B] hover:bg-slate-200 dark:hover:bg-[#334155] text-[#0F172A] dark:text-[#F8FAFC] border border-slate-200 dark:border-[#334155] transition-colors cursor-pointer"
+              >
+                <X size={13} />
+                <span>Clear Search</span>
+              </button>
+            </div>
+          ) : (
+            /* Cards Grid */
+            <motion.div
+              key={`${type}-${searchQuery}`}
+              initial="hidden"
+              animate="show"
+              variants={{
+                hidden: { opacity: 0 },
+                show: {
+                  opacity: 1,
+                  transition: {
+                    staggerChildren: 0.04,
+                    delayChildren: 0.02
+                  }
                 }
-              }
-            }}
-            className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-4 sm:gap-5"
-          >
-            {filteredItems.map((item) => {
-              const isEvent = !isPages;
-              const isPublished = item.visibility === 'Published' || item.visibility === 'Public';
+              }}
+              className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-4 sm:gap-5"
+            >
+              {filteredItems.map((item) => {
+                const isEvent = !isPages && !isProducts;
+                const isPublished = item.visibility === 'Published' || item.visibility === 'Public';
 
-              return (
-                <motion.div
-                  key={item.id}
-                  id={`card-${item.id}`}
-                  variants={{
-                    hidden: { opacity: 0, y: 14, scale: 0.98 },
-                    show: {
-                      opacity: 1,
-                      y: 0,
-                      scale: 1,
-                      transition: {
-                        duration: 0.28,
-                        ease: [0.22, 1, 0.36, 1]
+                return (
+                  <motion.div
+                    key={item.id}
+                    id={`card-${item.id}`}
+                    variants={{
+                      hidden: { opacity: 0, y: 12, scale: 0.98 },
+                      show: {
+                        opacity: 1,
+                        y: 0,
+                        scale: 1,
+                        transition: {
+                          duration: 0.24,
+                          ease: [0.22, 1, 0.36, 1]
+                        }
                       }
-                    }
-                  }}
-                  whileHover={{ y: -3, transition: { duration: 0.18, ease: 'easeOut' } }}
-                  className="bg-white dark:bg-zinc-900 border border-zinc-200/90 dark:border-zinc-800 rounded-2xl sm:rounded-3xl overflow-hidden shadow-2xs hover:shadow-md transition-shadow flex flex-col group relative"
-                >
-                  {/* Cover Photo Header */}
-                  <div className="relative h-44 bg-zinc-100 dark:bg-zinc-800 overflow-hidden shrink-0">
-                    <img
-                      src={
-                        item.coverPhoto ||
-                        'https://images.unsplash.com/photo-1618005182384-a83a8bd57fbe?w=800&auto=format&fit=crop&q=60'
-                      }
-                      alt={item.title || 'Cover'}
-                      className="w-full h-full object-cover group-hover:scale-105 transition-transform duration-300"
-                    />
-                    <div className="absolute inset-0 bg-gradient-to-t from-black/60 via-black/10 to-transparent pointer-events-none" />
+                    }}
+                    whileHover={{ y: -2, transition: { duration: 0.16, ease: 'easeOut' } }}
+                    className="bg-white dark:bg-[#0F172A] border border-slate-200 dark:border-[#1E293B] rounded-2xl overflow-hidden shadow-2xs hover:shadow-md dark:hover:border-[#334155] transition-all flex flex-col group relative"
+                  >
+                    {/* Cover Photo Header */}
+                    <div className="relative h-44 bg-slate-100 dark:bg-[#1E293B] overflow-hidden shrink-0">
+                      <img
+                        src={
+                          item.coverPhoto ||
+                          'https://images.unsplash.com/photo-1618005182384-a83a8bd57fbe?w=800&auto=format&fit=crop&q=60'
+                        }
+                        alt={item.title || 'Cover'}
+                        className="w-full h-full object-cover group-hover:scale-105 transition-transform duration-300"
+                      />
+                      <div className="absolute inset-0 bg-gradient-to-t from-black/60 via-black/10 to-transparent pointer-events-none" />
 
-                    {/* Visibility Badge */}
-                    <div className="absolute top-3 left-3">
-                      <button
-                        type="button"
-                        onClick={() => setVisibilityModalItem(item)}
-                        title="Click to change visibility"
-                        className={`px-2.5 py-1 rounded-full text-[10px] font-black uppercase tracking-wider backdrop-blur-md flex items-center gap-1.5 shadow-2xs transition-transform hover:scale-105 cursor-pointer ${
-                          isPublished
-                            ? 'bg-emerald-600/90 text-white border border-emerald-400/40'
-                            : 'bg-zinc-800/90 text-zinc-200 border border-zinc-600/40'
-                        }`}
-                      >
-                        {isPublished ? <Globe size={11} /> : <Lock size={11} />}
-                        <span>{item.visibility || (isPages ? 'Published' : 'Public')}</span>
-                      </button>
-                    </div>
-
-                    {/* More Menu Button */}
-                    <div className="absolute top-3 right-3 card-more-menu-container">
-                      <button
-                        type="button"
-                        id={`btn-menu-${item.id}`}
-                        onClick={(e) => {
-                          e.stopPropagation();
-                          setActiveMenuId(activeMenuId === item.id ? null : item.id);
-                        }}
-                        className="p-1.5 rounded-full bg-black/60 hover:bg-black/80 text-white backdrop-blur-md transition-colors cursor-pointer"
-                      >
-                        <MoreVertical size={16} />
-                      </button>
-
-                      {/* Dropdown Menu */}
-                      {activeMenuId === item.id && (
-                        <div className="absolute right-0 top-9 w-48 bg-white dark:bg-zinc-800 border border-zinc-200 dark:border-zinc-700 rounded-2xl shadow-xl py-1.5 z-20 animate-in fade-in zoom-in-95 duration-100">
-                          <button
-                            type="button"
-                            onClick={() => {
-                              setActiveMenuId(null);
-                              setItemToEdit(item);
-                              setShowCreateModal(true);
-                            }}
-                            className="w-full px-3.5 py-2 text-xs font-semibold text-zinc-700 dark:text-zinc-300 hover:bg-zinc-100 dark:hover:bg-zinc-700 flex items-center gap-2.5 transition-colors cursor-pointer"
-                          >
-                            <Edit size={14} className="text-zinc-500 dark:text-zinc-400" />
-                            <span>Edit {isPages ? 'Page' : 'Event'}</span>
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => {
-                              setActiveMenuId(null);
-                              setVisibilityModalItem(item);
-                            }}
-                            className="w-full px-3.5 py-2 text-xs font-semibold text-zinc-700 dark:text-zinc-300 hover:bg-zinc-100 dark:hover:bg-zinc-700 flex items-center gap-2.5 transition-colors cursor-pointer"
-                          >
-                            <Globe size={14} className="text-zinc-500 dark:text-zinc-400" />
-                            <span>Change Visibility</span>
-                          </button>
-                          <div className="my-1 border-t border-zinc-100 dark:border-zinc-700" />
-                          <button
-                            type="button"
-                            onClick={() => handleMoveToTrash(item)}
-                            className="w-full px-3.5 py-2 text-xs font-semibold text-rose-600 dark:text-rose-400 hover:bg-rose-50 dark:hover:bg-rose-950/20 flex items-center gap-2.5 transition-colors cursor-pointer"
-                          >
-                            <Trash2 size={14} />
-                            <span>Delete {isPages ? 'Pages' : 'Events'}</span>
-                          </button>
-                        </div>
-                      )}
-                    </div>
-
-                    {/* Event Timing Banner overlay */}
-                    {isEvent && (
-                      <div className="absolute bottom-2.5 left-3 right-3 text-white text-[11px] font-semibold flex items-center justify-between">
-                        <span className="flex items-center gap-1 bg-black/50 px-2 py-0.5 rounded-md backdrop-blur-xs">
-                          <Calendar size={12} className="text-amber-400" />
-                          {item.startDate || 'TBA'}
-                        </span>
-                        <span className="flex items-center gap-1 bg-black/50 px-2 py-0.5 rounded-md backdrop-blur-xs">
-                          <Clock size={12} className="text-amber-400" />
-                          {item.startTime || 'TBA'}
-                        </span>
+                      {/* Visibility Badge */}
+                      <div className="absolute top-3 left-3">
+                        <button
+                          type="button"
+                          onClick={() => setVisibilityModalItem(item)}
+                          title="Click to change visibility"
+                          className={`px-2.5 py-1 rounded-full text-[10px] font-bold uppercase tracking-wider backdrop-blur-md flex items-center gap-1.5 shadow-2xs transition-transform hover:scale-105 cursor-pointer ${
+                            isPublished
+                              ? 'bg-emerald-600/90 text-white border border-emerald-400/40'
+                              : 'bg-slate-800/90 text-slate-200 border border-slate-600/40'
+                          }`}
+                        >
+                          {isPublished ? <Globe size={11} /> : <Lock size={11} />}
+                          <span>{item.visibility || (isPages ? 'Published' : 'Public')}</span>
+                        </button>
                       </div>
-                    )}
-                  </div>
 
-                  {/* Card Body */}
-                  <div className="p-4 sm:p-5 flex-1 flex flex-col justify-between">
-                    <div>
-                      <h3 className="text-sm sm:text-base font-extrabold text-zinc-900 dark:text-zinc-50 leading-snug line-clamp-1">
-                        <HighlightText text={item.title || 'Untitled'} query={searchQuery} />
-                      </h3>
+                      {/* More Menu Button */}
+                      <div className="absolute top-3 right-3 card-more-menu-container">
+                        <button
+                          type="button"
+                          id={`btn-menu-${item.id}`}
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            setActiveMenuId(activeMenuId === item.id ? null : item.id);
+                          }}
+                          aria-label="More options"
+                          title="More options"
+                          className="p-1.5 rounded-full bg-black/60 hover:bg-black/80 text-white backdrop-blur-md transition-colors cursor-pointer"
+                        >
+                          <MoreVertical size={16} />
+                        </button>
 
-                      {/* Username Handle Badge */}
-                      <div className="flex items-center gap-1.5 text-xs mt-1 mb-1 flex-wrap">
-                        <span className="font-extrabold text-indigo-600 dark:text-indigo-400 flex items-center gap-0.5">
-                          <AtSign size={12} className="shrink-0" />
-                          <span>
-                            {item.username ||
-                              item.pageUsername ||
-                              (item.title
-                                ? item.title.toLowerCase().replace(/[^a-z0-9_]/g, '_').replace(/_+/g, '_').replace(/^_|_$/g, '').slice(0, 30)
-                                : 'page')}
-                          </span>
-                        </span>
-                        {item.creatorUsername && (
-                          <span className="text-[10px] text-zinc-400 dark:text-zinc-500 font-medium truncate">
-                            &bull; by @{item.creatorUsername.replace(/^@/, '')}
-                          </span>
+                        {/* Dropdown Menu */}
+                        {activeMenuId === item.id && (
+                          <div className="absolute right-0 top-9 w-48 bg-white dark:bg-[#0F172A] border border-slate-200 dark:border-[#334155] rounded-2xl shadow-xl py-1.5 z-20 animate-in fade-in zoom-in-95 duration-100">
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setActiveMenuId(null);
+                                handleSelectViewItem(item);
+                              }}
+                              className="w-full px-3.5 py-2 text-xs font-semibold text-[#334155] dark:text-[#E2E8F0] hover:bg-slate-100 dark:hover:bg-[#1E293B] flex items-center gap-2.5 transition-colors cursor-pointer"
+                            >
+                              <Eye size={14} className="text-[#64748B] dark:text-[#94A3B8]" />
+                              <span>View {sectionLabelSingular}</span>
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setActiveMenuId(null);
+                                setItemToEdit(item);
+                                setShowCreateModal(true);
+                              }}
+                              className="w-full px-3.5 py-2 text-xs font-semibold text-[#334155] dark:text-[#E2E8F0] hover:bg-slate-100 dark:hover:bg-[#1E293B] flex items-center gap-2.5 transition-colors cursor-pointer"
+                            >
+                              <Edit size={14} className="text-[#64748B] dark:text-[#94A3B8]" />
+                              <span>Edit {sectionLabelSingular}</span>
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => handleShareItemLink(item)}
+                              className="w-full px-3.5 py-2 text-xs font-semibold text-[#334155] dark:text-[#E2E8F0] hover:bg-slate-100 dark:hover:bg-[#1E293B] flex items-center gap-2.5 transition-colors cursor-pointer"
+                            >
+                              <Share2 size={14} className="text-[#64748B] dark:text-[#94A3B8]" />
+                              <span>Share Link</span>
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setActiveMenuId(null);
+                                setVisibilityModalItem(item);
+                              }}
+                              className="w-full px-3.5 py-2 text-xs font-semibold text-[#334155] dark:text-[#E2E8F0] hover:bg-slate-100 dark:hover:bg-[#1E293B] flex items-center gap-2.5 transition-colors cursor-pointer"
+                            >
+                              <Globe size={14} className="text-[#64748B] dark:text-[#94A3B8]" />
+                              <span>Change Visibility</span>
+                            </button>
+                            <div className="my-1 border-t border-slate-100 dark:border-[#1E293B]" />
+                            <button
+                              type="button"
+                              onClick={() => handleMoveToTrash(item)}
+                              className="w-full px-3.5 py-2 text-xs font-semibold text-rose-600 dark:text-rose-400 hover:bg-rose-50 dark:hover:bg-rose-950/30 flex items-center gap-2.5 transition-colors cursor-pointer"
+                            >
+                              <Trash2 size={14} />
+                              <span>Delete {sectionLabelSingular}</span>
+                            </button>
+                          </div>
                         )}
                       </div>
 
-                      {/* Tag Badges / Pricing for Shopping */}
-                      {isProducts ? (
-                        <div className="mt-2 mb-2">
-                          <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-emerald-50 dark:bg-emerald-950/40 text-emerald-700 dark:text-emerald-400 text-xs font-black border border-emerald-200 dark:border-emerald-800">
-                             <Tag size={12} />
-                             ₱{parseFloat(item.pricing || '0').toLocaleString(undefined, {minimumFractionDigits: 2})}
+                      {/* Event Timing Banner overlay */}
+                      {isEvent && (
+                        <div className="absolute bottom-2.5 left-3 right-3 text-white text-[11px] font-semibold flex items-center justify-between gap-2">
+                          <span className="flex items-center gap-1 bg-black/55 px-2 py-0.5 rounded-md backdrop-blur-xs">
+                            <Calendar size={12} className="text-amber-400" />
+                            {item.startDate || 'TBA'}
+                          </span>
+                          <span className="flex items-center gap-1 bg-black/55 px-2 py-0.5 rounded-md backdrop-blur-xs">
+                            <Clock size={12} className="text-amber-400" />
+                            {item.startTime || 'TBA'}
                           </span>
                         </div>
-                      ) : (
-                        Array.isArray(item.tags) && item.tags.length > 0 && (
-                          <div className="flex items-center gap-1 flex-wrap mt-1.5 mb-1">
-                            {item.tags.slice(0, 3).map((tag: string) => {
-                              const style = getTagStyle(tag);
-                              return (
-                                <span
-                                  key={tag}
-                                  className={`inline-flex items-center px-2 py-0.5 rounded-md text-[10px] font-bold border shadow-2xs ${style.bg} ${style.text} ${style.border}`}
-                                >
-                                  #{tag}
-                                </span>
-                              );
-                            })}
-                            {item.tags.length > 3 && (
-                              <span className="text-[10px] font-bold text-zinc-400">
-                                +{item.tags.length - 3}
-                              </span>
-                            )}
-                          </div>
-                        )
-                      )}
-
-
-                      <p className="text-xs text-zinc-500 dark:text-zinc-400 mt-1.5 line-clamp-2 leading-relaxed min-h-[32px]">
-                        {item.description || 'No description provided.'}
-                      </p>
-
-                      {/* Event Date Range detailed info */}
-                      {isEvent && (
-                        <div className="mt-3 p-2.5 rounded-xl bg-zinc-50 dark:bg-zinc-800/40 border border-zinc-200/70 dark:border-zinc-800 text-[11px] space-y-1 text-zinc-600 dark:text-zinc-400">
-                          <div className="flex items-center justify-between">
-                            <span className="font-bold text-zinc-700 dark:text-zinc-300">Starts:</span>
-                            <span>{item.startDate} at {item.startTime}</span>
-                          </div>
-                          <div className="flex items-center justify-between">
-                            <span className="font-bold text-zinc-700 dark:text-zinc-300">Ends:</span>
-                            <span>{item.endDate} at {item.endTime}</span>
-                          </div>
-                        </div>
                       )}
                     </div>
 
-                    {/* Action Button: Page/Event Open Link */}
-                    <div className="mt-4 pt-3 border-t border-zinc-100 dark:border-zinc-800">
-                      <button
-                        type="button"
-                        id={`btn-open-link-${item.id}`}
-                        onClick={() => handleSelectViewItem(item)}
-                        className="w-full py-2 text-xs font-black rounded-xl bg-gradient-to-r from-indigo-600 to-indigo-700 hover:from-indigo-500 hover:to-indigo-600 text-white transition-all cursor-pointer flex items-center justify-center gap-1.5 shadow-sm active:scale-98"
-                      >
-                        <ExternalLink size={13} className="stroke-[2.5]" />
-                        <span>{isPages ? 'Page Open Link' : 'Event Open Link'}</span>
-                      </button>
+                    {/* Card Body */}
+                    <div className="p-4 sm:p-5 flex-1 flex flex-col justify-between">
+                      <div>
+                        <h3 className="text-sm sm:text-base font-bold text-[#0F172A] dark:text-[#F8FAFC] leading-snug line-clamp-1">
+                          <HighlightText text={item.title || 'Untitled'} query={searchQuery} />
+                        </h3>
+
+                        {/* Pricing for Shopping */}
+                        {isProducts && (
+                          <div className="mt-2 mb-2">
+                            <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-emerald-50 dark:bg-emerald-950/40 text-emerald-700 dark:text-emerald-400 text-xs font-bold border border-emerald-200 dark:border-emerald-800">
+                              <Tag size={12} />
+                              ₱{parseFloat(item.pricing || '0').toLocaleString(undefined, { minimumFractionDigits: 2 })}
+                            </span>
+                          </div>
+                        )}
+
+                        <p className="text-xs text-[#64748B] dark:text-[#94A3B8] mt-1.5 line-clamp-2 leading-relaxed min-h-[32px]">
+                          {item.description || 'No description provided.'}
+                        </p>
+
+                        {/* Event Date Range & Location detailed info */}
+                        {isEvent && (
+                          <div className="mt-3 p-2.5 rounded-xl bg-slate-50 dark:bg-[#1E293B]/60 border border-slate-200/80 dark:border-[#334155] text-[11px] space-y-1 text-[#475569] dark:text-[#CBD5E1]">
+                            <div className="flex items-center justify-between gap-2">
+                              <span className="font-semibold text-[#0F172A] dark:text-[#F8FAFC]">Starts:</span>
+                              <span className="truncate">{item.startDate} at {item.startTime}</span>
+                            </div>
+                            <div className="flex items-center justify-between gap-2">
+                              <span className="font-semibold text-[#0F172A] dark:text-[#F8FAFC]">Ends:</span>
+                              <span className="truncate">{item.endDate} at {item.endTime}</span>
+                            </div>
+                          </div>
+                        )}
+                      </div>
+
+                      {/* Action Footer: View & Share */}
+                      <div className="mt-4 pt-3 border-t border-slate-100 dark:border-[#1E293B] flex items-center gap-2">
+                        <button
+                          type="button"
+                          id={`btn-open-link-${item.id}`}
+                          onClick={() => handleSelectViewItem(item)}
+                          className="flex-1 py-2 px-3 text-xs font-bold rounded-xl bg-[#2563EB] hover:bg-[#1D4ED8] text-white transition-all cursor-pointer flex items-center justify-center gap-1.5 shadow-2xs active:scale-98"
+                        >
+                          <ExternalLink size={13} className="stroke-[2.25]" />
+                          <span>{isPages ? 'Open Page' : isEvents ? 'Open Event' : 'Open Product'}</span>
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => handleShareItemLink(item)}
+                          aria-label={`Share ${sectionLabelSingular}`}
+                          title="Copy share link"
+                          className="h-8 w-8 rounded-xl border border-slate-200 dark:border-[#334155] bg-slate-50 dark:bg-[#1E293B] hover:bg-slate-100 dark:hover:bg-[#334155] text-[#475569] dark:text-[#CBD5E1] flex items-center justify-center transition-colors cursor-pointer shrink-0"
+                        >
+                          <Share2 size={13} />
+                        </button>
+                      </div>
                     </div>
-                  </div>
-                </motion.div>
-              );
-            })}
-          </motion.div>
-        )}
+                  </motion.div>
+                );
+              })}
+            </motion.div>
+          )}
+        </div>
       </div>
 
       {/* CREATE / EDIT MODAL */}
@@ -1746,19 +1897,19 @@ function CreateEditItemModal({
   };
 
   return (
-    <div className="fixed inset-0 z-50 bg-black/60 backdrop-blur-xs flex items-center justify-center p-2.5 sm:p-4 md:p-6 overflow-y-auto animate-in fade-in duration-150">
-      <div className="bg-white rounded-2xl sm:rounded-3xl max-w-xl w-full shadow-2xl border border-zinc-200 overflow-hidden my-auto flex flex-col max-h-[92vh] sm:max-h-[90vh]">
+    <div className="fixed inset-0 z-50 bg-slate-950/65 backdrop-blur-xs flex items-center justify-center p-2.5 sm:p-4 md:p-6 overflow-y-auto animate-in fade-in duration-150">
+      <div className="bg-white dark:bg-[#0F172A] rounded-2xl sm:rounded-3xl max-w-xl w-full shadow-2xl border border-slate-200 dark:border-[#1E293B] overflow-hidden my-auto flex flex-col max-h-[92vh] sm:max-h-[90vh]">
         {/* Header */}
-        <div className="p-4 sm:p-6 border-b border-zinc-100 flex items-start sm:items-center justify-between bg-zinc-50/60 shrink-0 gap-3">
+        <div className="p-4 sm:p-6 border-b border-slate-200 dark:border-[#1E293B] flex items-start sm:items-center justify-between bg-slate-50/70 dark:bg-[#0F172A] shrink-0 gap-3">
           <div className="flex items-center gap-2.5 sm:gap-3 min-w-0">
-            <div className="w-9 h-9 sm:w-10 sm:h-10 rounded-xl sm:rounded-2xl bg-zinc-900 text-white flex items-center justify-center font-bold shadow-xs shrink-0">
+            <div className="w-9 h-9 sm:w-10 sm:h-10 rounded-xl sm:rounded-2xl bg-[#EFF6FF] dark:bg-[#1E3A8A]/40 border border-[#BFDBFE] dark:border-[#3B82F6]/30 text-[#2563EB] dark:text-[#60A5FA] flex items-center justify-center font-bold shadow-xs shrink-0">
               {isPages ? <Layers size={18} /> : <Calendar size={18} />}
             </div>
             <div className="min-w-0">
-              <h3 className="text-base sm:text-lg font-black text-zinc-900 leading-tight truncate">
+              <h3 className="text-base sm:text-lg font-extrabold text-[#0F172A] dark:text-[#F8FAFC] leading-tight truncate">
                 {isEditing ? `Edit ${isPages ? 'Page' : 'Event'}` : `Create ${isPages ? 'Page' : 'Event'}`}
               </h3>
-              <p className="text-[11px] sm:text-xs text-zinc-500 font-medium mt-0.5 line-clamp-1">
+              <p className="text-[11px] sm:text-xs text-[#64748B] dark:text-[#94A3B8] font-medium mt-0.5 line-clamp-1">
                 Save your {isPages ? 'page layout' : 'scheduled event'} details directly to Firestore
               </p>
             </div>
@@ -1766,7 +1917,7 @@ function CreateEditItemModal({
           <button
             type="button"
             onClick={onClose}
-            className="text-zinc-400 hover:text-zinc-700 p-2 rounded-xl hover:bg-zinc-100 transition-colors cursor-pointer shrink-0 min-w-[38px] min-h-[38px] flex items-center justify-center"
+            className="text-[#64748B] dark:text-[#94A3B8] hover:text-[#0F172A] dark:hover:text-[#F8FAFC] p-2 rounded-xl hover:bg-slate-100 dark:hover:bg-[#1E293B] transition-colors cursor-pointer shrink-0 min-w-[38px] min-h-[38px] flex items-center justify-center"
             aria-label="Close modal"
           >
             <X size={18} />
@@ -1776,64 +1927,64 @@ function CreateEditItemModal({
         {/* Form Body */}
         <form onSubmit={handleSubmit} className="p-4 sm:p-6 overflow-y-auto space-y-3.5 sm:space-y-4 flex-1">
           {/* Creator & Account Identity Card */}
-          <div className="flex items-center justify-between p-3 rounded-2xl bg-zinc-50 border border-zinc-200">
+          <div className="flex items-center justify-between p-3 rounded-2xl bg-slate-50 dark:bg-[#1E293B]/60 border border-slate-200 dark:border-[#334155]">
             <div className="flex items-center gap-2.5 min-w-0">
               {currentUserProfile?.photoURL ? (
                 <img
                   src={currentUserProfile.photoURL}
                   alt="Creator Avatar"
-                  className="w-8 h-8 rounded-full object-cover border border-zinc-200 shadow-2xs shrink-0"
+                  className="w-8 h-8 rounded-full object-cover border border-slate-200 dark:border-[#334155] shadow-2xs shrink-0"
                 />
               ) : (
-                <div className="w-8 h-8 rounded-full bg-zinc-900 text-white flex items-center justify-center text-xs font-bold shrink-0">
+                <div className="w-8 h-8 rounded-full bg-[#2563EB] text-white flex items-center justify-center text-xs font-bold shrink-0">
                   {(creatorDisplayName || 'U')[0].toUpperCase()}
                 </div>
               )}
               <div className="min-w-0">
-                <div className="text-xs font-bold text-zinc-900 truncate flex items-center gap-1.5">
+                <div className="text-xs font-bold text-[#0F172A] dark:text-[#F8FAFC] truncate flex items-center gap-1.5">
                   <span className="truncate">{creatorDisplayName}</span>
-                  <span className="px-1.5 py-0.2 rounded-md text-[10px] font-extrabold bg-indigo-50 text-indigo-700 border border-indigo-200 shrink-0">
+                  <span className="px-1.5 py-0.2 rounded-md text-[10px] font-extrabold bg-[#EFF6FF] dark:bg-[#1E3A8A]/40 text-[#2563EB] dark:text-[#60A5FA] border border-[#BFDBFE] dark:border-[#3B82F6]/30 shrink-0">
                     Admin
                   </span>
                 </div>
-                <div className="text-[11px] font-semibold text-zinc-500 flex items-center gap-1">
-                  <AtSign size={11} className="text-zinc-400 shrink-0" />
-                  <span className="text-indigo-600 font-extrabold">
+                <div className="text-[11px] font-semibold text-[#64748B] dark:text-[#94A3B8] flex items-center gap-1">
+                  <AtSign size={11} className="text-[#64748B] dark:text-[#94A3B8] shrink-0" />
+                  <span className="text-[#2563EB] dark:text-[#60A5FA] font-extrabold">
                     {effectiveCreatorUsername.replace(/^@/, '')}
                   </span>
-                  <span className="text-zinc-300">&bull;</span>
-                  <span className="text-zinc-500 text-[10px]">Creator Account</span>
+                  <span className="text-slate-300 dark:text-slate-600">&bull;</span>
+                  <span className="text-[#64748B] dark:text-[#94A3B8] text-[10px]">Creator Account</span>
                 </div>
               </div>
             </div>
             <div className="text-right shrink-0">
-              <span className="text-[9px] uppercase font-black text-zinc-400 tracking-wider block">Mode</span>
-              <span className="text-[11px] font-bold text-zinc-700">{isEditing ? 'Editing' : 'Creating'}</span>
+              <span className="text-[9px] uppercase font-black text-[#64748B] dark:text-[#94A3B8] tracking-wider block">Mode</span>
+              <span className="text-[11px] font-bold text-[#0F172A] dark:text-[#F8FAFC]">{isEditing ? 'Editing' : 'Creating'}</span>
             </div>
           </div>
 
           {/* Cover Photo / Profile Picture Upload & Selection */}
-          <div className="space-y-2.5 p-3 sm:p-3.5 bg-zinc-50/80 rounded-2xl border border-zinc-200/90">
+          <div className="space-y-2.5 p-3 sm:p-3.5 bg-slate-50/80 dark:bg-[#1E293B]/50 rounded-2xl border border-slate-200 dark:border-[#334155]">
             <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
               <div className="flex items-center gap-2">
-                <label className="text-xs font-bold text-zinc-900 flex items-center gap-1.5">
-                  <ImageIcon size={14} className="text-zinc-600" />
+                <label className="text-xs font-bold text-[#0F172A] dark:text-[#F8FAFC] flex items-center gap-1.5">
+                  <ImageIcon size={14} className="text-[#64748B] dark:text-[#94A3B8]" />
                   <span>{isPages ? 'Profile Picture' : isProducts ? 'Product Photo' : 'Cover Photo'}</span>
                 </label>
-                <span className="text-[10px] font-semibold text-zinc-400">
+                <span className="text-[10px] font-semibold text-[#64748B] dark:text-[#94A3B8]">
                   {isPages ? '1:1 or 400x400' : isProducts ? '1:1 Square' : '1200x600'}
                 </span>
               </div>
 
               {/* Mode switch pills */}
-              <div className="flex items-center gap-1 bg-white p-1 rounded-xl border border-zinc-200 w-full sm:w-auto overflow-x-auto">
+              <div className="flex items-center gap-1 bg-white dark:bg-[#0F172A] p-1 rounded-xl border border-slate-200 dark:border-[#334155] w-full sm:w-auto overflow-x-auto">
                 <button
                   type="button"
                   onClick={() => setCoverUploadMode('upload')}
                   className={`flex-1 sm:flex-initial px-2 sm:px-2.5 py-1.5 text-[10px] sm:text-[11px] font-bold rounded-lg transition-colors cursor-pointer flex items-center justify-center gap-1 whitespace-nowrap min-h-[32px] ${
                     coverUploadMode === 'upload'
-                      ? 'bg-zinc-900 text-white shadow-2xs'
-                      : 'text-zinc-600 hover:text-zinc-900'
+                      ? 'bg-[#2563EB] text-white shadow-2xs'
+                      : 'text-[#64748B] dark:text-[#94A3B8] hover:text-[#0F172A] dark:hover:text-[#F8FAFC]'
                   }`}
                 >
                   <UploadCloud size={12} className="shrink-0" />
@@ -1844,8 +1995,8 @@ function CreateEditItemModal({
                   onClick={() => setCoverUploadMode('url')}
                   className={`flex-1 sm:flex-initial px-2 sm:px-2.5 py-1.5 text-[10px] sm:text-[11px] font-bold rounded-lg transition-colors cursor-pointer flex items-center justify-center gap-1 whitespace-nowrap min-h-[32px] ${
                     coverUploadMode === 'url'
-                      ? 'bg-zinc-900 text-white shadow-2xs'
-                      : 'text-zinc-600 hover:text-zinc-900'
+                      ? 'bg-[#2563EB] text-white shadow-2xs'
+                      : 'text-[#64748B] dark:text-[#94A3B8] hover:text-[#0F172A] dark:hover:text-[#F8FAFC]'
                   }`}
                 >
                   <Link2 size={12} className="shrink-0" />
@@ -1856,8 +2007,8 @@ function CreateEditItemModal({
                   onClick={() => setCoverUploadMode('presets')}
                   className={`flex-1 sm:flex-initial px-2 sm:px-2.5 py-1.5 text-[10px] sm:text-[11px] font-bold rounded-lg transition-colors cursor-pointer flex items-center justify-center gap-1 whitespace-nowrap min-h-[32px] ${
                     coverUploadMode === 'presets'
-                      ? 'bg-zinc-900 text-white shadow-2xs'
-                      : 'text-zinc-600 hover:text-zinc-900'
+                      ? 'bg-[#2563EB] text-white shadow-2xs'
+                      : 'text-[#64748B] dark:text-[#94A3B8] hover:text-[#0F172A] dark:hover:text-[#F8FAFC]'
                   }`}
                 >
                   <Sparkles size={12} className="shrink-0" />
@@ -1884,8 +2035,8 @@ function CreateEditItemModal({
                   onDrop={handleDrop}
                   className={`relative rounded-2xl border-2 border-dashed transition-all overflow-hidden ${
                     isDragging
-                      ? 'border-zinc-900 bg-zinc-100 ring-2 ring-zinc-900/20'
-                      : 'border-zinc-300 bg-white hover:border-zinc-400'
+                      ? 'border-[#2563EB] bg-[#EFF6FF] dark:bg-[#1E3A8A]/30 ring-2 ring-[#2563EB]/20'
+                      : 'border-slate-300 dark:border-[#334155] bg-white dark:bg-[#0F172A] hover:border-slate-400 dark:hover:border-[#475569]'
                   }`}
                 >
                   {uploading ? (
@@ -1953,8 +2104,8 @@ function CreateEditItemModal({
 
             {/* Mode 2: Direct Image URL */}
             {coverUploadMode === 'url' && (
-              <div className="space-y-2 bg-white p-3 rounded-xl border border-zinc-200">
-                <label className="block text-[11px] font-semibold text-zinc-700">
+              <div className="space-y-2 bg-white dark:bg-[#0F172A] p-3 rounded-xl border border-slate-200 dark:border-[#334155]">
+                <label className="block text-[11px] font-semibold text-[#334155] dark:text-[#CBD5E1]">
                   Image Direct URL
                 </label>
                 <div className="flex items-center gap-2">
@@ -1963,25 +2114,25 @@ function CreateEditItemModal({
                     placeholder="https://images.unsplash.com/photo-..."
                     value={urlInput}
                     onChange={(e) => setUrlInput(e.target.value)}
-                    className="flex-1 px-3 py-2 text-xs bg-zinc-50 border border-zinc-300 rounded-xl focus:outline-none focus:ring-2 focus:ring-zinc-900 text-zinc-900"
+                    className="flex-1 px-3 py-2 text-xs bg-slate-50 dark:bg-[#1E293B] border border-slate-300 dark:border-[#334155] rounded-xl focus:outline-none focus:ring-2 focus:ring-[#2563EB] text-[#0F172A] dark:text-[#F8FAFC]"
                   />
                   <button
                     type="button"
                     onClick={handleApplyUrl}
-                    className="px-3.5 py-2 text-xs font-bold bg-zinc-900 text-white rounded-xl hover:bg-zinc-800 cursor-pointer shrink-0 shadow-2xs"
+                    className="px-3.5 py-2 text-xs font-bold bg-[#2563EB] hover:bg-[#1D4ED8] text-white rounded-xl cursor-pointer shrink-0 shadow-2xs"
                   >
                     Apply URL
                   </button>
                 </div>
                 {coverPhoto && (
                   <div className="pt-2">
-                    <p className="text-[10px] font-bold text-zinc-500 uppercase tracking-wider mb-1">
+                    <p className="text-[10px] font-bold text-[#64748B] dark:text-[#94A3B8] uppercase tracking-wider mb-1">
                       Current Preview
                     </p>
                     <img
                       src={coverPhoto}
                       alt="Cover Preview"
-                      className="w-full h-24 object-cover rounded-lg border border-zinc-200"
+                      className="w-full h-24 object-cover rounded-lg border border-slate-200 dark:border-[#334155]"
                     />
                   </div>
                 )}
@@ -1990,8 +2141,8 @@ function CreateEditItemModal({
 
             {/* Mode 3: Curated Presets */}
             {coverUploadMode === 'presets' && (
-              <div className="space-y-2 bg-white p-3 rounded-xl border border-zinc-200">
-                <p className="text-[11px] font-semibold text-zinc-700">
+              <div className="space-y-2 bg-white dark:bg-[#0F172A] p-3 rounded-xl border border-slate-200 dark:border-[#334155]">
+                <p className="text-[11px] font-semibold text-[#334155] dark:text-[#CBD5E1]">
                   Choose a high-resolution curated cover
                 </p>
                 <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
@@ -2004,8 +2155,8 @@ function CreateEditItemModal({
                         onClick={() => handleSelectPreset(preset.url, preset.label)}
                         className={`relative rounded-xl overflow-hidden border text-left group transition-all cursor-pointer ${
                           isSelected
-                            ? 'border-zinc-900 ring-2 ring-zinc-900/30 shadow-xs'
-                            : 'border-zinc-200 hover:border-zinc-400'
+                            ? 'border-[#2563EB] ring-2 ring-[#2563EB]/30 shadow-xs'
+                            : 'border-slate-200 dark:border-[#334155] hover:border-slate-400 dark:hover:border-[#475569]'
                         }`}
                       >
                         <img
@@ -2013,11 +2164,11 @@ function CreateEditItemModal({
                           alt={preset.label}
                           className="w-full h-16 object-cover"
                         />
-                        <div className="p-1.5 bg-zinc-50 text-[10px] font-bold text-zinc-800 truncate">
+                        <div className="p-1.5 bg-slate-50 dark:bg-[#1E293B] text-[10px] font-bold text-[#0F172A] dark:text-[#F8FAFC] truncate">
                           {preset.label}
                         </div>
                         {isSelected && (
-                          <div className="absolute top-1 right-1 bg-zinc-900 text-white p-0.5 rounded-full shadow-xs">
+                          <div className="absolute top-1 right-1 bg-[#2563EB] text-white p-0.5 rounded-full shadow-xs">
                             <Check size={10} />
                           </div>
                         )}
@@ -2032,16 +2183,16 @@ function CreateEditItemModal({
           {/* Title */}
           <div className="space-y-1.5">
             <div className="flex items-center justify-between">
-              <label className="block text-xs font-bold text-zinc-800">
+              <label className="block text-xs font-bold text-[#0F172A] dark:text-[#F8FAFC]">
                 {isProducts ? 'Product Title' : (isPages ? 'Page Title / Name' : 'Event Title')} <span className="text-rose-500">*</span>
               </label>
               {isTitleDuplicate ? (
-                <span className="text-[11px] font-bold text-rose-600 flex items-center gap-1 animate-pulse">
+                <span className="text-[11px] font-bold text-rose-600 dark:text-rose-400 flex items-center gap-1 animate-pulse">
                   <AlertCircle size={12} />
                   <span>Already Exists</span>
                 </span>
               ) : trimmedTitle.length >= 2 ? (
-                <span className="text-[11px] font-semibold text-emerald-600 flex items-center gap-1">
+                <span className="text-[11px] font-semibold text-emerald-600 dark:text-emerald-400 flex items-center gap-1">
                   <CheckCircle2 size={12} />
                   <span>Available</span>
                 </span>
@@ -2065,17 +2216,17 @@ function CreateEditItemModal({
                   setPageUsername(autoSlug);
                 }
               }}
-              className={`w-full px-3.5 py-2.5 text-xs bg-white border rounded-xl text-zinc-900 focus:outline-none focus:ring-2 font-medium transition-colors ${
+              className={`w-full px-3.5 py-2.5 text-xs bg-white dark:bg-[#1E293B] border rounded-xl text-[#0F172A] dark:text-[#F8FAFC] placeholder:text-[#64748B] dark:placeholder:text-[#94A3B8] focus:outline-none focus:ring-2 font-medium transition-colors ${
                 isTitleDuplicate
-                  ? 'border-rose-500 focus:ring-rose-500/30 bg-rose-50/20'
+                  ? 'border-rose-500 focus:ring-rose-500/30 bg-rose-50/20 dark:bg-rose-950/20'
                   : trimmedTitle.length >= 2
                   ? 'border-emerald-500 focus:ring-emerald-500/30'
-                  : 'border-zinc-300 focus:ring-zinc-900'
+                  : 'border-slate-300 dark:border-[#334155] focus:ring-[#2563EB]'
               }`}
             />
             {isTitleDuplicate && (
-              <div className="flex items-start gap-2 p-2.5 bg-rose-50 border border-rose-200 rounded-xl text-xs text-rose-700 font-medium">
-                <AlertCircle size={14} className="text-rose-600 shrink-0 mt-0.5" />
+              <div className="flex items-start gap-2 p-2.5 bg-rose-50 dark:bg-rose-950/30 border border-rose-200 dark:border-rose-900/50 rounded-xl text-xs text-rose-700 dark:text-rose-300 font-medium">
+                <AlertCircle size={14} className="text-rose-600 dark:text-rose-400 shrink-0 mt-0.5" />
                 <div>
                   <span className="font-bold">Name already exists:</span> Another item named &ldquo;{trimmedTitle}&rdquo; already exists in your workspace. Please choose a different name.
                 </div>
@@ -2086,18 +2237,18 @@ function CreateEditItemModal({
           {/* Pricing for Shopping */}
           {isProducts && (
             <div className="space-y-1.5">
-              <label className="block text-xs font-bold text-zinc-800">
+              <label className="block text-xs font-bold text-[#0F172A] dark:text-[#F8FAFC]">
                 Pricing (PHP) <span className="text-rose-500">*</span>
               </label>
               <div className="relative">
-                <span className="absolute left-3.5 top-1/2 -translate-y-1/2 text-xs font-bold text-zinc-500">₱</span>
+                <span className="absolute left-3.5 top-1/2 -translate-y-1/2 text-xs font-bold text-[#64748B] dark:text-[#94A3B8]">₱</span>
                 <input
                   type="text"
                   required
                   placeholder="e.g. 499.00"
                   value={pricing}
                   onChange={(e) => setPricing(e.target.value)}
-                  className="w-full pl-8 pr-3.5 py-2.5 text-xs bg-white border border-zinc-300 rounded-xl text-zinc-900 focus:outline-none focus:ring-2 focus:ring-zinc-900 font-medium"
+                  className="w-full pl-8 pr-3.5 py-2.5 text-xs bg-white dark:bg-[#1E293B] border border-slate-300 dark:border-[#334155] rounded-xl text-[#0F172A] dark:text-[#F8FAFC] focus:outline-none focus:ring-2 focus:ring-[#2563EB] font-medium"
                 />
               </div>
             </div>
@@ -2107,27 +2258,27 @@ function CreateEditItemModal({
           {!isProducts && (
             <div className="space-y-1.5">
             <div className="flex items-center justify-between">
-              <label className="block text-xs font-bold text-zinc-800 flex items-center gap-1.5">
-                <AtSign size={13} className="text-indigo-600" />
+              <label className="block text-xs font-bold text-[#0F172A] dark:text-[#F8FAFC] flex items-center gap-1.5">
+                <AtSign size={13} className="text-[#2563EB] dark:text-[#60A5FA]" />
                 <span>{isPages ? 'Page Username / Handle' : 'Event Handle'}</span>
                 <span className="text-rose-500">*</span>
               </label>
               {isUsernameDuplicate ? (
-                <span className="text-[11px] font-bold text-rose-600 flex items-center gap-1 animate-pulse">
+                <span className="text-[11px] font-bold text-rose-600 dark:text-rose-400 flex items-center gap-1 animate-pulse">
                   <AlertCircle size={12} />
                   <span>Already Taken</span>
                 </span>
               ) : cleanUsername.length >= 2 ? (
-                <span className="text-[11px] font-semibold text-emerald-600 flex items-center gap-1">
+                <span className="text-[11px] font-semibold text-emerald-600 dark:text-emerald-400 flex items-center gap-1">
                   <CheckCircle2 size={12} />
                   <span>Available</span>
                 </span>
               ) : (
-                <span className="text-[10px] text-zinc-400 font-medium">Vanity link & mention handle</span>
+                <span className="text-[10px] text-[#64748B] dark:text-[#94A3B8] font-medium">Vanity link & mention handle</span>
               )}
             </div>
             <div className="relative">
-              <span className="absolute left-3.5 top-1/2 -translate-y-1/2 text-zinc-400 font-bold text-xs select-none">
+              <span className="absolute left-3.5 top-1/2 -translate-y-1/2 text-[#64748B] dark:text-[#94A3B8] font-bold text-xs select-none">
                 @
               </span>
               <input
@@ -2143,28 +2294,28 @@ function CreateEditItemModal({
                   setPageUsername(cleaned);
                   setIsUsernameCustomized(true);
                 }}
-                className={`w-full pl-8 pr-3.5 py-2.5 text-xs bg-white border rounded-xl text-zinc-900 focus:outline-none focus:ring-2 font-medium placeholder:text-zinc-400 transition-colors ${
+                className={`w-full pl-8 pr-3.5 py-2.5 text-xs bg-white dark:bg-[#1E293B] border rounded-xl text-[#0F172A] dark:text-[#F8FAFC] focus:outline-none focus:ring-2 font-medium placeholder:text-[#64748B] dark:placeholder:text-[#94A3B8] transition-colors ${
                   isUsernameDuplicate
-                    ? 'border-rose-500 focus:ring-rose-500/30 bg-rose-50/20'
+                    ? 'border-rose-500 focus:ring-rose-500/30 bg-rose-50/20 dark:bg-rose-950/20'
                     : cleanUsername.length >= 2
                     ? 'border-emerald-500 focus:ring-emerald-500/30'
-                    : 'border-zinc-300 focus:ring-zinc-900'
+                    : 'border-slate-300 dark:border-[#334155] focus:ring-[#2563EB]'
                 }`}
               />
             </div>
             {isUsernameDuplicate ? (
-              <div className="flex items-start gap-2 p-2.5 bg-rose-50 border border-rose-200 rounded-xl text-xs text-rose-700 font-medium">
-                <AlertCircle size={14} className="text-rose-600 shrink-0 mt-0.5" />
+              <div className="flex items-start gap-2 p-2.5 bg-rose-50 dark:bg-rose-950/30 border border-rose-200 dark:border-rose-900/50 rounded-xl text-xs text-rose-700 dark:text-rose-300 font-medium">
+                <AlertCircle size={14} className="text-rose-600 dark:text-rose-400 shrink-0 mt-0.5" />
                 <div>
                   <span className="font-bold">Username already taken:</span> Handle &ldquo;@{cleanUsername}&rdquo; is already in use by another {isPages ? 'page' : 'event'}. Please enter a unique username.
                 </div>
               </div>
             ) : (
-              <div className="flex items-center justify-between text-[11px] text-zinc-500 px-1">
+              <div className="flex items-center justify-between text-[11px] text-[#64748B] dark:text-[#94A3B8] px-1">
                 <span>
-                  Public handle: <strong className="text-indigo-600 font-bold">@{cleanUsername || 'username'}</strong>
+                  Public handle: <strong className="text-[#2563EB] dark:text-[#60A5FA] font-bold">@{cleanUsername || 'username'}</strong>
                 </span>
-                <span className="text-[10px] text-zinc-400">
+                <span className="text-[10px]">
                   {cleanUsername.length}/30 characters
                 </span>
               </div>
@@ -2174,7 +2325,7 @@ function CreateEditItemModal({
 
           {/* Visibility Selection */}
           <div className="space-y-1.5">
-            <label className="block text-xs font-bold text-zinc-800">Visibility</label>
+            <label className="block text-xs font-bold text-[#0F172A] dark:text-[#F8FAFC]">Visibility</label>
             {isPages ? (
               <div className="grid grid-cols-2 gap-2">
                 <button
@@ -2183,7 +2334,7 @@ function CreateEditItemModal({
                   className={`py-2 px-3 rounded-xl border text-xs font-bold flex items-center justify-center gap-1.5 transition-all cursor-pointer ${
                     visibility === 'Published'
                       ? 'bg-emerald-600 text-white border-emerald-600 shadow-xs'
-                      : 'bg-white text-zinc-700 border-zinc-200 hover:bg-zinc-50'
+                      : 'bg-white dark:bg-[#1E293B] text-[#334155] dark:text-[#E2E8F0] border-slate-200 dark:border-[#334155] hover:bg-slate-50 dark:hover:bg-[#334155]'
                   }`}
                 >
                   <Globe size={14} />
@@ -2194,8 +2345,8 @@ function CreateEditItemModal({
                   onClick={() => setVisibility('Unpublished')}
                   className={`py-2 px-3 rounded-xl border text-xs font-bold flex items-center justify-center gap-1.5 transition-all cursor-pointer ${
                     visibility === 'Unpublished'
-                      ? 'bg-zinc-900 text-white border-zinc-900 shadow-xs'
-                      : 'bg-white text-zinc-700 border-zinc-200 hover:bg-zinc-50'
+                      ? 'bg-[#0F172A] dark:bg-[#2563EB] text-white border-[#0F172A] dark:border-[#2563EB] shadow-xs'
+                      : 'bg-white dark:bg-[#1E293B] text-[#334155] dark:text-[#E2E8F0] border-slate-200 dark:border-[#334155] hover:bg-slate-50 dark:hover:bg-[#334155]'
                   }`}
                 >
                   <Lock size={14} />
@@ -2209,8 +2360,8 @@ function CreateEditItemModal({
                   onClick={() => setVisibility('Public')}
                   className={`py-2 px-3 rounded-xl border text-xs font-bold flex items-center justify-center gap-1.5 transition-all cursor-pointer ${
                     visibility === 'Public'
-                      ? 'bg-blue-600 text-white border-blue-600 shadow-xs'
-                      : 'bg-white text-zinc-700 border-zinc-200 hover:bg-zinc-50'
+                      ? 'bg-[#2563EB] text-white border-[#2563EB] shadow-xs'
+                      : 'bg-white dark:bg-[#1E293B] text-[#334155] dark:text-[#E2E8F0] border-slate-200 dark:border-[#334155] hover:bg-slate-50 dark:hover:bg-[#334155]'
                   }`}
                 >
                   <Globe size={14} />
@@ -2221,8 +2372,8 @@ function CreateEditItemModal({
                   onClick={() => setVisibility('Private')}
                   className={`py-2 px-3 rounded-xl border text-xs font-bold flex items-center justify-center gap-1.5 transition-all cursor-pointer ${
                     visibility === 'Private'
-                      ? 'bg-zinc-900 text-white border-zinc-900 shadow-xs'
-                      : 'bg-white text-zinc-700 border-zinc-200 hover:bg-zinc-50'
+                      ? 'bg-[#0F172A] dark:bg-[#2563EB] text-white border-[#0F172A] dark:border-[#2563EB] shadow-xs'
+                      : 'bg-white dark:bg-[#1E293B] text-[#334155] dark:text-[#E2E8F0] border-slate-200 dark:border-[#334155] hover:bg-slate-50 dark:hover:bg-[#334155]'
                   }`}
                 >
                   <Lock size={14} />
@@ -2234,52 +2385,52 @@ function CreateEditItemModal({
 
           {/* Event Timings (if Events) */}
           {!isPages && (
-            <div className="p-3.5 rounded-2xl bg-zinc-50 border border-zinc-200/80 space-y-3">
-              <p className="text-xs font-bold text-zinc-800 flex items-center gap-1.5">
-                <Calendar size={14} className="text-zinc-600 shrink-0" />
+            <div className="p-3.5 rounded-2xl bg-slate-50 dark:bg-[#1E293B]/60 border border-slate-200 dark:border-[#334155] space-y-3">
+              <p className="text-xs font-bold text-[#0F172A] dark:text-[#F8FAFC] flex items-center gap-1.5">
+                <Calendar size={14} className="text-[#64748B] dark:text-[#94A3B8] shrink-0" />
                 <span>Event Schedule & Time Range</span>
               </p>
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                 <div className="space-y-1">
-                  <label className="block text-[11px] font-semibold text-zinc-600">Start Date</label>
+                  <label className="block text-[11px] font-semibold text-[#475569] dark:text-[#CBD5E1]">Start Date</label>
                   <input
                     type="date"
                     required
                     value={startDate}
                     onChange={(e) => setStartDate(e.target.value)}
-                    className="w-full px-3 py-2 text-xs bg-white border border-zinc-300 rounded-xl text-zinc-900 focus:outline-none focus:ring-2 focus:ring-zinc-900 min-h-[38px]"
+                    className="w-full px-3 py-2 text-xs bg-white dark:bg-[#0F172A] border border-slate-300 dark:border-[#334155] rounded-xl text-[#0F172A] dark:text-[#F8FAFC] focus:outline-none focus:ring-2 focus:ring-[#2563EB] min-h-[38px]"
                   />
                 </div>
                 <div className="space-y-1">
-                  <label className="block text-[11px] font-semibold text-zinc-600">Start Time</label>
+                  <label className="block text-[11px] font-semibold text-[#475569] dark:text-[#CBD5E1]">Start Time</label>
                   <input
                     type="time"
                     required
                     value={startTime}
                     onChange={(e) => setStartTime(e.target.value)}
-                    className="w-full px-3 py-2 text-xs bg-white border border-zinc-300 rounded-xl text-zinc-900 focus:outline-none focus:ring-2 focus:ring-zinc-900 min-h-[38px]"
+                    className="w-full px-3 py-2 text-xs bg-white dark:bg-[#0F172A] border border-slate-300 dark:border-[#334155] rounded-xl text-[#0F172A] dark:text-[#F8FAFC] focus:outline-none focus:ring-2 focus:ring-[#2563EB] min-h-[38px]"
                   />
                 </div>
               </div>
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                 <div className="space-y-1">
-                  <label className="block text-[11px] font-semibold text-zinc-600">End Date</label>
+                  <label className="block text-[11px] font-semibold text-[#475569] dark:text-[#CBD5E1]">End Date</label>
                   <input
                     type="date"
                     required
                     value={endDate}
                     onChange={(e) => setEndDate(e.target.value)}
-                    className="w-full px-3 py-2 text-xs bg-white border border-zinc-300 rounded-xl text-zinc-900 focus:outline-none focus:ring-2 focus:ring-zinc-900 min-h-[38px]"
+                    className="w-full px-3 py-2 text-xs bg-white dark:bg-[#0F172A] border border-slate-300 dark:border-[#334155] rounded-xl text-[#0F172A] dark:text-[#F8FAFC] focus:outline-none focus:ring-2 focus:ring-[#2563EB] min-h-[38px]"
                   />
                 </div>
                 <div className="space-y-1">
-                  <label className="block text-[11px] font-semibold text-zinc-600">End Time</label>
+                  <label className="block text-[11px] font-semibold text-[#475569] dark:text-[#CBD5E1]">End Time</label>
                   <input
                     type="time"
                     required
                     value={endTime}
                     onChange={(e) => setEndTime(e.target.value)}
-                    className="w-full px-3 py-2 text-xs bg-white border border-zinc-300 rounded-xl text-zinc-900 focus:outline-none focus:ring-2 focus:ring-zinc-900 min-h-[38px]"
+                    className="w-full px-3 py-2 text-xs bg-white dark:bg-[#0F172A] border border-slate-300 dark:border-[#334155] rounded-xl text-[#0F172A] dark:text-[#F8FAFC] focus:outline-none focus:ring-2 focus:ring-[#2563EB] min-h-[38px]"
                   />
                 </div>
               </div>
@@ -2288,7 +2439,7 @@ function CreateEditItemModal({
 
           {/* Description */}
           <div className="space-y-1.5">
-            <label className="block text-xs font-bold text-zinc-800">Description</label>
+            <label className="block text-xs font-bold text-[#0F172A] dark:text-[#F8FAFC]">Description</label>
             <textarea
               rows={3}
               placeholder={
@@ -2298,39 +2449,36 @@ function CreateEditItemModal({
               }
               value={description}
               onChange={(e) => setDescription(e.target.value)}
-              className="w-full px-3.5 py-2.5 text-xs bg-white border border-zinc-300 rounded-xl text-zinc-900 focus:outline-none focus:ring-2 focus:ring-zinc-900 resize-none"
+              className="w-full px-3.5 py-2.5 text-xs bg-white dark:bg-[#1E293B] border border-slate-300 dark:border-[#334155] rounded-xl text-[#0F172A] dark:text-[#F8FAFC] placeholder:text-[#64748B] dark:placeholder:text-[#94A3B8] focus:outline-none focus:ring-2 focus:ring-[#2563EB] resize-none"
             />
           </div>
 
           {error && (
-            <div className="p-3 rounded-xl bg-rose-50 border border-rose-200 text-rose-800 text-xs font-semibold flex items-center justify-between gap-2.5">
-              <div className="flex items-center gap-2 flex-1 min-w-0">
-                <AlertCircle size={15} className="shrink-0 text-rose-600" />
+            <div className="p-3 rounded-xl bg-rose-50 dark:bg-rose-950/30 border border-rose-200 dark:border-rose-900/50 text-rose-800 dark:text-rose-300 text-xs font-semibold flex flex-wrap sm:flex-nowrap items-center justify-between gap-2.5">
+              <div className="flex items-center gap-2 flex-1 min-w-[200px]">
+                <AlertCircle size={15} className="shrink-0 text-rose-600 dark:text-rose-400" />
                 <span className="leading-tight">{error}</span>
               </div>
               {(error.toLowerCase().includes('quota') || error.toLowerCase().includes('exceeded')) && onSelectTier && (
-                <button
-                  type="button"
+                <UpgradePlanButton
+                  id="btn-pages-events-quota-upgrade"
                   onClick={() => {
                     onClose();
                     onSelectTier();
                   }}
-                  className="px-3 py-1 bg-rose-600 hover:bg-rose-700 text-white rounded-lg text-xs font-bold shrink-0 transition-all cursor-pointer shadow-2xs whitespace-nowrap flex items-center gap-1 active:scale-95"
-                >
-                  <Sparkles size={13} className="text-amber-300 shrink-0" />
-                  <span>Upgrade Plan</span>
-                </button>
+                  size="sm"
+                />
               )}
             </div>
           )}
 
           {/* Modal Actions */}
-          <div className="pt-3 flex flex-col-reverse sm:flex-row items-center gap-2.5 sm:gap-3 shrink-0 border-t border-zinc-100">
+          <div className="pt-3 flex flex-col-reverse sm:flex-row items-center gap-2.5 sm:gap-3 shrink-0 border-t border-slate-200 dark:border-[#1E293B]">
             <button
               type="button"
               onClick={onClose}
               disabled={saving}
-              className="w-full sm:w-auto sm:flex-1 py-2.5 px-4 text-xs font-bold text-zinc-700 bg-zinc-100 hover:bg-zinc-200 rounded-xl transition-colors cursor-pointer min-h-[40px] flex items-center justify-center"
+              className="w-full sm:w-auto sm:flex-1 py-2.5 px-4 text-xs font-bold text-[#334155] dark:text-[#E2E8F0] bg-slate-100 dark:bg-[#1E293B] hover:bg-slate-200 dark:hover:bg-[#334155] rounded-xl transition-colors cursor-pointer min-h-[40px] flex items-center justify-center"
             >
               Cancel
             </button>
@@ -2339,8 +2487,8 @@ function CreateEditItemModal({
               disabled={saving || isTitleDuplicate || isUsernameDuplicate}
               className={`w-full sm:w-auto sm:flex-2 py-2.5 px-4 text-xs font-black rounded-xl transition-all flex items-center justify-center gap-2 shadow-xs min-h-[40px] ${
                 isTitleDuplicate || isUsernameDuplicate
-                  ? 'bg-zinc-200 text-zinc-400 border border-zinc-300 cursor-not-allowed'
-                  : 'text-white bg-zinc-900 hover:bg-zinc-800 active:bg-black cursor-pointer'
+                  ? 'bg-slate-200 dark:bg-[#1E293B] text-slate-400 dark:text-slate-500 border border-slate-300 dark:border-[#334155] cursor-not-allowed'
+                  : 'text-white bg-[#2563EB] hover:bg-[#1D4ED8] active:bg-[#1E40AF] cursor-pointer'
               }`}
             >
               {saving ? (
@@ -2394,29 +2542,29 @@ function VisibilityChangeModal({
   );
 
   return (
-    <div className="fixed inset-0 z-50 bg-black/60 backdrop-blur-xs flex items-center justify-center p-3 sm:p-4 overflow-y-auto animate-in fade-in duration-150">
-      <div className="bg-white rounded-2xl sm:rounded-3xl max-w-sm w-full shadow-2xl border border-zinc-200 overflow-hidden p-4 sm:p-6 space-y-4 my-auto">
+    <div className="fixed inset-0 z-50 bg-slate-950/65 backdrop-blur-xs flex items-center justify-center p-3 sm:p-4 overflow-y-auto animate-in fade-in duration-150">
+      <div className="bg-white dark:bg-[#0F172A] rounded-2xl sm:rounded-3xl max-w-sm w-full shadow-2xl border border-slate-200 dark:border-[#1E293B] overflow-hidden p-4 sm:p-6 space-y-4 my-auto">
         <div className="flex items-center justify-between gap-2">
           <div className="flex items-center gap-2.5 min-w-0">
-            <div className="w-8 h-8 rounded-xl bg-zinc-900 text-white flex items-center justify-center shrink-0">
+            <div className="w-8 h-8 rounded-xl bg-[#EFF6FF] dark:bg-[#1E3A8A]/40 border border-[#BFDBFE] dark:border-[#3B82F6]/30 text-[#2563EB] dark:text-[#60A5FA] flex items-center justify-center shrink-0">
               <Globe size={16} />
             </div>
-            <h3 className="text-sm font-black text-zinc-900 truncate">
+            <h3 className="text-sm font-extrabold text-[#0F172A] dark:text-[#F8FAFC] truncate">
               Change {isPages ? 'Page' : 'Event'} Visibility
             </h3>
           </div>
           <button
             type="button"
             onClick={onClose}
-            className="text-zinc-400 hover:text-zinc-700 p-2 rounded-xl hover:bg-zinc-100 cursor-pointer shrink-0 min-w-[36px] min-h-[36px] flex items-center justify-center"
+            className="text-[#64748B] dark:text-[#94A3B8] hover:text-[#0F172A] dark:hover:text-[#F8FAFC] p-2 rounded-xl hover:bg-slate-100 dark:hover:bg-[#1E293B] cursor-pointer shrink-0 min-w-[36px] min-h-[36px] flex items-center justify-center"
             aria-label="Close modal"
           >
             <X size={16} />
           </button>
         </div>
 
-        <p className="text-xs text-zinc-500 font-medium">
-          Select visibility status for <span className="font-bold text-zinc-800">"{item.title}"</span>:
+        <p className="text-xs text-[#64748B] dark:text-[#94A3B8] font-medium">
+          Select visibility status for <span className="font-bold text-[#0F172A] dark:text-[#F8FAFC]">&ldquo;{item.title}&rdquo;</span>:
         </p>
 
         {isPages ? (
@@ -2426,20 +2574,20 @@ function VisibilityChangeModal({
               onClick={() => setSelectedVisibility('Published')}
               className={`w-full p-3 rounded-2xl border text-xs font-bold flex items-center justify-between transition-all cursor-pointer ${
                 selectedVisibility === 'Published'
-                  ? 'bg-emerald-50 border-emerald-500 text-emerald-900 ring-2 ring-emerald-500/20'
-                  : 'bg-zinc-50 border-zinc-200 text-zinc-700 hover:bg-zinc-100'
+                  ? 'bg-emerald-50 dark:bg-emerald-950/30 border-emerald-500 text-emerald-900 dark:text-emerald-200 ring-2 ring-emerald-500/20'
+                  : 'bg-slate-50 dark:bg-[#1E293B] border-slate-200 dark:border-[#334155] text-[#334155] dark:text-[#CBD5E1] hover:bg-slate-100 dark:hover:bg-[#334155]'
               }`}
             >
               <div className="flex items-center gap-2.5">
-                <Globe size={16} className="text-emerald-600" />
+                <Globe size={16} className="text-emerald-600 dark:text-emerald-400" />
                 <div className="text-left">
                   <div className="font-black">Publish Page</div>
-                  <div className="text-[10px] text-zinc-500 font-normal">
+                  <div className="text-[10px] text-[#64748B] dark:text-[#94A3B8] font-normal">
                     Visible to everyone across the portal
                   </div>
                 </div>
               </div>
-              {selectedVisibility === 'Published' && <CheckCircle2 size={16} className="text-emerald-600" />}
+              {selectedVisibility === 'Published' && <CheckCircle2 size={16} className="text-emerald-600 dark:text-emerald-400" />}
             </button>
 
             <button
@@ -2447,15 +2595,15 @@ function VisibilityChangeModal({
               onClick={() => setSelectedVisibility('Unpublished')}
               className={`w-full p-3 rounded-2xl border text-xs font-bold flex items-center justify-between transition-all cursor-pointer ${
                 selectedVisibility === 'Unpublished'
-                  ? 'bg-zinc-900 text-white border-zinc-900 ring-2 ring-zinc-900/20'
-                  : 'bg-zinc-50 border-zinc-200 text-zinc-700 hover:bg-zinc-100'
+                  ? 'bg-[#0F172A] dark:bg-[#2563EB] text-white border-[#0F172A] dark:border-[#2563EB] ring-2 ring-[#2563EB]/20'
+                  : 'bg-slate-50 dark:bg-[#1E293B] border-slate-200 dark:border-[#334155] text-[#334155] dark:text-[#CBD5E1] hover:bg-slate-100 dark:hover:bg-[#334155]'
               }`}
             >
               <div className="flex items-center gap-2.5">
-                <Lock size={16} className={selectedVisibility === 'Unpublished' ? 'text-zinc-300' : 'text-zinc-500'} />
+                <Lock size={16} className={selectedVisibility === 'Unpublished' ? 'text-slate-200' : 'text-[#64748B] dark:text-[#94A3B8]'} />
                 <div className="text-left">
                   <div className="font-black">Unpublish Page</div>
-                  <div className={`text-[10px] font-normal ${selectedVisibility === 'Unpublished' ? 'text-zinc-400' : 'text-zinc-500'}`}>
+                  <div className={`text-[10px] font-normal ${selectedVisibility === 'Unpublished' ? 'text-slate-300' : 'text-[#64748B] dark:text-[#94A3B8]'}`}>
                     Private draft state only you can see
                   </div>
                 </div>
@@ -2470,20 +2618,20 @@ function VisibilityChangeModal({
               onClick={() => setSelectedVisibility('Public')}
               className={`w-full p-3 rounded-2xl border text-xs font-bold flex items-center justify-between transition-all cursor-pointer ${
                 selectedVisibility === 'Public'
-                  ? 'bg-blue-50 border-blue-500 text-blue-900 ring-2 ring-blue-500/20'
-                  : 'bg-zinc-50 border-zinc-200 text-zinc-700 hover:bg-zinc-100'
+                  ? 'bg-[#EFF6FF] dark:bg-[#1E3A8A]/40 border-[#2563EB] text-[#1D4ED8] dark:text-[#93C5FD] ring-2 ring-[#2563EB]/20'
+                  : 'bg-slate-50 dark:bg-[#1E293B] border-slate-200 dark:border-[#334155] text-[#334155] dark:text-[#CBD5E1] hover:bg-slate-100 dark:hover:bg-[#334155]'
               }`}
             >
               <div className="flex items-center gap-2.5">
-                <Globe size={16} className="text-blue-600" />
+                <Globe size={16} className="text-[#2563EB] dark:text-[#60A5FA]" />
                 <div className="text-left">
                   <div className="font-black">Public Event</div>
-                  <div className="text-[10px] text-zinc-500 font-normal">
+                  <div className="text-[10px] text-[#64748B] dark:text-[#94A3B8] font-normal">
                     Discoverable on community feeds & search
                   </div>
                 </div>
               </div>
-              {selectedVisibility === 'Public' && <CheckCircle2 size={16} className="text-blue-600" />}
+              {selectedVisibility === 'Public' && <CheckCircle2 size={16} className="text-[#2563EB] dark:text-[#60A5FA]" />}
             </button>
 
             <button
@@ -2491,15 +2639,15 @@ function VisibilityChangeModal({
               onClick={() => setSelectedVisibility('Private')}
               className={`w-full p-3 rounded-2xl border text-xs font-bold flex items-center justify-between transition-all cursor-pointer ${
                 selectedVisibility === 'Private'
-                  ? 'bg-zinc-900 text-white border-zinc-900 ring-2 ring-zinc-900/20'
-                  : 'bg-zinc-50 border-zinc-200 text-zinc-700 hover:bg-zinc-100'
+                  ? 'bg-[#0F172A] dark:bg-[#2563EB] text-white border-[#0F172A] dark:border-[#2563EB] ring-2 ring-[#2563EB]/20'
+                  : 'bg-slate-50 dark:bg-[#1E293B] border-slate-200 dark:border-[#334155] text-[#334155] dark:text-[#CBD5E1] hover:bg-slate-100 dark:hover:bg-[#334155]'
               }`}
             >
               <div className="flex items-center gap-2.5">
-                <Lock size={16} className={selectedVisibility === 'Private' ? 'text-zinc-300' : 'text-zinc-500'} />
+                <Lock size={16} className={selectedVisibility === 'Private' ? 'text-slate-200' : 'text-[#64748B] dark:text-[#94A3B8]'} />
                 <div className="text-left">
                   <div className="font-black">Private Event</div>
-                  <div className={`text-[10px] font-normal ${selectedVisibility === 'Private' ? 'text-zinc-400' : 'text-zinc-500'}`}>
+                  <div className={`text-[10px] font-normal ${selectedVisibility === 'Private' ? 'text-slate-300' : 'text-[#64748B] dark:text-[#94A3B8]'}`}>
                     Direct invitation and creator-only access
                   </div>
                 </div>
@@ -2513,14 +2661,14 @@ function VisibilityChangeModal({
           <button
             type="button"
             onClick={onClose}
-            className="flex-1 py-2 text-xs font-bold text-zinc-700 bg-zinc-100 hover:bg-zinc-200 rounded-xl transition-colors cursor-pointer"
+            className="flex-1 py-2 text-xs font-bold text-[#334155] dark:text-[#E2E8F0] bg-slate-100 dark:bg-[#1E293B] hover:bg-slate-200 dark:hover:bg-[#334155] rounded-xl transition-colors cursor-pointer"
           >
             Cancel
           </button>
           <button
             type="button"
             onClick={() => onSave(selectedVisibility)}
-            className="flex-1 py-2 text-xs font-black text-white bg-zinc-900 hover:bg-zinc-800 rounded-xl transition-colors cursor-pointer shadow-2xs"
+            className="flex-1 py-2 text-xs font-black text-white bg-[#2563EB] hover:bg-[#1D4ED8] rounded-xl transition-colors cursor-pointer shadow-2xs"
           >
             Save
           </button>
@@ -2530,897 +2678,9 @@ function VisibilityChangeModal({
   );
 }
 
-// -------------------------------------------------------------
-// SUB-COMPONENT: VIEW PAGE / VIEW EVENT DETAIL MODAL WITH TABS
-// -------------------------------------------------------------
-interface ViewItemDetailModalProps {
-  type: 'Pages' | 'Events' | 'Shopping' | 'Products';
-  item: any;
-  currentUser: FirebaseUser;
-  currentUserProfile?: UserProfile | null;
-  onClose: () => void;
-  onEdit: () => void;
-  onToggleReminder: () => void;
-  onOpenVisibility: () => void;
-  onActionNotice?: (msg: string) => void;
-  onRefreshData?: () => void;
-}
 
-const getDeleteLabel = (tab: SubTab): string => {
-  switch (tab) {
-    case 'Videos':
-      return 'Delete Videos';
-    case 'Shorts':
-      return 'Delete Shorts';
-    case 'Showbiz News':
-      return 'Delete News';
-    case 'Photos':
-      return 'Delete Photos';
-    case 'Polls':
-      return 'Delete Polls';
-    case 'Quizzes':
-      return 'Delete Quiz';
-    default:
-      return 'Delete';
-  }
-};
 
-function ViewItemDetailModal({
-  type,
-  item,
-  currentUser,
-  currentUserProfile,
-  onClose,
-  onEdit,
-  onToggleReminder,
-  onOpenVisibility,
-  onActionNotice,
-  onRefreshData
-}: ViewItemDetailModalProps) {
-  const isPages = type === 'Pages';
-  const locationKey = isPages ? 'pageLocation' : 'eventLocation';
-  const itemLocationValue = item[locationKey] || item.title;
 
-  const [activeTab, setActiveTab] = useState<SubTab>('Videos');
-  const [tabItems, setTabItems] = useState<any[]>([]);
-  const [tabLoading, setTabLoading] = useState(false);
-  const [itemToDelete, setItemToDelete] = useState<any | null>(null);
-  const [isDeletingMedia, setIsDeletingMedia] = useState(false);
-  const [searchQuery, setSearchQuery] = useState('');
-  const [activeMediaMenuId, setActiveMediaMenuId] = useState<string | null>(null);
-  const [selectedMediaDetail, setSelectedMediaDetail] = useState<any | null>(null);
-  const [selectedShoppingItem, setSelectedShoppingItem] = useState<ProductItem | null>(null);
-  const [checkoutShoppingProduct, setCheckoutShoppingProduct] = useState<{
-    product: ProductItem;
-    quantity: number;
-  } | null>(null);
-  const [showFullDescription, setShowFullDescription] = useState(false);
-  const [showMoreNavMenu, setShowMoreNavMenu] = useState(false);
-  const [currentTime, setCurrentTime] = useState(() => Date.now());
-
-  // Countdown timer tick effect for Events
-  useEffect(() => {
-    if (isPages) return;
-    const timer = setInterval(() => {
-      setCurrentTime(Date.now());
-    }, 1000);
-    return () => clearInterval(timer);
-  }, [isPages]);
-
-  // Compute Days, Hours, Minutes, and Seconds countdown
-  const countdownInfo = useMemo(() => {
-    if (isPages || !item.startDate) return null;
-
-    let startMs = 0;
-    const startParts = (item.startDate || '').split('-');
-    const startTimeParts = (item.startTime || '00:00').split(':');
-    if (startParts.length === 3) {
-      const year = parseInt(startParts[0], 10);
-      const month = parseInt(startParts[1], 10) - 1;
-      const day = parseInt(startParts[2], 10);
-      const hours = parseInt(startTimeParts[0] || '0', 10);
-      const minutes = parseInt(startTimeParts[1] || '0', 10);
-      startMs = new Date(year, month, day, hours, minutes, 0).getTime();
-    } else {
-      startMs = new Date(`${item.startDate}T${item.startTime || '00:00'}`).getTime();
-    }
-
-    let endMs = 0;
-    if (item.endDate) {
-      const endParts = item.endDate.split('-');
-      const endTimeParts = (item.endTime || '23:59').split(':');
-      if (endParts.length === 3) {
-        const year = parseInt(endParts[0], 10);
-        const month = parseInt(endParts[1], 10) - 1;
-        const day = parseInt(endParts[2], 10);
-        const hours = parseInt(endTimeParts[0] || '23', 10);
-        const minutes = parseInt(endTimeParts[1] || '59', 10);
-        endMs = new Date(year, month, day, hours, minutes, 59).getTime();
-      } else {
-        endMs = new Date(`${item.endDate}T${item.endTime || '23:59'}`).getTime();
-      }
-    }
-
-    if (isNaN(startMs)) return null;
-
-    const now = currentTime;
-
-    if (now < startMs) {
-      const diff = Math.max(0, startMs - now);
-      const days = Math.floor(diff / (1000 * 60 * 60 * 24));
-      const hours = Math.floor((diff % (1000 * 60 * 60 * 24)) / (1000 * 60 * 60));
-      const minutes = Math.floor((diff % (1000 * 60 * 60)) / (1000 * 60));
-      const seconds = Math.floor((diff % (1000 * 60)) / 1000);
-
-      return {
-        status: 'upcoming',
-        days,
-        hours,
-        minutes,
-        seconds,
-        text: `Countdown Timer is ${days} Day${days !== 1 ? 's' : ''}, ${hours} Hour${hours !== 1 ? 's' : ''}, ${minutes} Minute${minutes !== 1 ? 's' : ''} and ${seconds} Second${seconds !== 1 ? 's' : ''}`
-      };
-    } else if (endMs && now < endMs) {
-      const diff = Math.max(0, endMs - now);
-      const days = Math.floor(diff / (1000 * 60 * 60 * 24));
-      const hours = Math.floor((diff % (1000 * 60 * 60 * 24)) / (1000 * 60 * 60));
-      const minutes = Math.floor((diff % (1000 * 60 * 60)) / (1000 * 60));
-      const seconds = Math.floor((diff % (1000 * 60)) / 1000);
-
-      return {
-        status: 'live',
-        days,
-        hours,
-        minutes,
-        seconds,
-        text: `Countdown Timer is ${days} Day${days !== 1 ? 's' : ''}, ${hours} Hour${hours !== 1 ? 's' : ''}, ${minutes} Minute${minutes !== 1 ? 's' : ''} and ${seconds} Second${seconds !== 1 ? 's' : ''}`
-      };
-    } else {
-      return {
-        status: 'ended',
-        days: 0,
-        hours: 0,
-        minutes: 0,
-        seconds: 0,
-        text: 'Countdown Timer is 0 Days, 0 Hours, 0 Minutes and 0 Seconds'
-      };
-    }
-  }, [isPages, item.startDate, item.startTime, item.endDate, item.endTime, currentTime]);
-
-  const handleAddToCart = (product: ProductItem, quantity: number) => {
-    try {
-      const pid = product.id || String(Date.now());
-      const raw = localStorage.getItem('dmm_user_cart');
-      const currentCart: CartItem[] = raw ? JSON.parse(raw) : [];
-      const existingIdx = currentCart.findIndex((c) => c.productId === pid);
-      if (existingIdx > -1) {
-        currentCart[existingIdx].quantity += quantity;
-      } else {
-        currentCart.push({
-          id: pid,
-          productId: pid,
-          title: product.title,
-          photo: product.photo || '',
-          pricing: product.pricing,
-          quantity: quantity
-        });
-      }
-      localStorage.setItem('dmm_user_cart', JSON.stringify(currentCart));
-      window.dispatchEvent(new Event('dmm-cart-updated'));
-      onActionNotice?.(`Added "${product.title}" (${quantity}x) to your cart!`);
-    } catch (err) {
-      console.warn('Failed to add to cart:', err);
-    }
-  };
-
-  useEffect(() => {
-    const handleClickOutside = (e: MouseEvent) => {
-      if (!(e.target as HTMLElement).closest('.card-more-menu-container')) {
-        setActiveMediaMenuId(null);
-      }
-      if (!(e.target as HTMLElement).closest('.nav-more-menu-container')) {
-        setShowMoreNavMenu(false);
-      }
-    };
-    document.addEventListener('mousedown', handleClickOutside);
-    return () => document.removeEventListener('mousedown', handleClickOutside);
-  }, []);
-
-  // Filter tabItems based on title as the user types
-  const filteredTabItems = tabItems.filter((mediaItem) => {
-    if (!searchQuery.trim()) return true;
-    const q = searchQuery.toLowerCase().trim();
-    const title = (mediaItem.title || '').toLowerCase();
-    return title.includes(q);
-  });
-
-  // Fetch content matching this page or event location
-  useEffect(() => {
-    const fetchLinkedContent = async () => {
-      if (!currentUser) return;
-      setTabLoading(true);
-      let col = 'videos';
-      if (activeTab === 'Shorts') col = 'shorts';
-      if (activeTab === 'Showbiz News') col = 'showbizNews';
-      if (activeTab === 'Photos') col = 'photos';
-      if (activeTab === 'Polls') col = 'polls';
-      if (activeTab === 'Quizzes') col = 'quiz';
-      if (activeTab === 'Shopping') col = 'products';
-
-      try {
-        const colRef = collection(db, 'users', currentUser.uid, col);
-        const snap = await getDocs(colRef);
-        const allItems = snap.docs.map((d) => ({ id: d.id, ...d.data() }));
-
-        // Match either by pageLocation/eventLocation matching item.title or matching item id
-        const matched = allItems.filter((i: any) => {
-          if (activeTab === 'Shopping') {
-            if (isPages) {
-              return (
-                i.pageLocation === itemLocationValue ||
-                i.pageLocation === item.title ||
-                i.pageLocation === item.id ||
-                (i.tags && Array.isArray(i.tags) && i.tags.includes(item.title))
-              );
-            } else {
-              return (
-                i.eventLocation === itemLocationValue ||
-                i.eventLocation === item.title ||
-                i.eventLocation === item.id ||
-                (i.tags && Array.isArray(i.tags) && i.tags.includes(item.title))
-              );
-            }
-          }
-          if (isPages) {
-            return (
-              i.pageLocation === itemLocationValue ||
-              i.pageLocation === item.title ||
-              i.pageLocation === item.id
-            );
-          } else {
-            return (
-              i.eventLocation === itemLocationValue ||
-              i.eventLocation === item.title ||
-              i.eventLocation === item.id
-            );
-          }
-        });
-        setTabItems(matched);
-      } catch (err) {
-        console.warn('Failed to load linked media:', err);
-        setTabItems([]);
-      } finally {
-        setTabLoading(false);
-      }
-    };
-
-    fetchLinkedContent();
-  }, [activeTab, itemLocationValue, item.title, item.id, currentUser?.uid, isPages]);
-
-  const handleDeleteLinkedMedia = async (media: any) => {
-    if (!currentUser || !media) return;
-    setIsDeletingMedia(true);
-    let col = 'videos';
-    if (activeTab === 'Shorts') col = 'shorts';
-    if (activeTab === 'Showbiz News') col = 'showbizNews';
-    if (activeTab === 'Photos') col = 'photos';
-    if (activeTab === 'Polls') col = 'polls';
-    if (activeTab === 'Quizzes') col = 'quiz';
-    if (activeTab === 'Shopping') col = 'products';
-    const delCol = activeTab === 'Shopping' ? 'deleted_product' : `${col}_deleted`;
-    const itemToTrash = {
-      ...media,
-      deletedAt: new Date().toISOString(),
-      scheduledDays: 100,
-      isDeleted: true
-    };
-
-    try {
-      // 1. Move to deleted collection in Firestore
-      const delDocRef = doc(db, 'users', currentUser.uid, delCol, media.id);
-      await setDoc(delDocRef, { ...itemToTrash, deletedAt: serverTimestamp() }, { merge: true });
-
-      // 2. Remove from active collection
-      await deleteDoc(doc(db, 'users', currentUser.uid, col, media.id));
-    } catch (err) {
-      console.warn('Failed to delete media item:', err);
-    }
-
-    setTabItems((prev) => prev.filter((it) => it.id !== media.id));
-
-    try {
-      const cached = localStorage.getItem(`dmm_local_${col}_${currentUser.uid}`);
-      if (cached) {
-        const parsed = JSON.parse(cached);
-        const filtered = parsed.filter((it: any) => it.id !== media.id);
-        localStorage.setItem(`dmm_local_${col}_${currentUser.uid}`, JSON.stringify(filtered));
-      }
-    } catch {}
-
-    const deleteLabel = getDeleteLabel(activeTab);
-    if (onActionNotice) {
-      onActionNotice(`Deleted ${activeTab === 'Quizzes' ? 'Quiz' : activeTab === 'Showbiz News' ? 'News' : activeTab} "${media.title || 'Item'}" from ${isPages ? 'Page' : 'Event'}.`);
-    }
-    if (onRefreshData) {
-      onRefreshData();
-    }
-    setItemToDelete(null);
-    setIsDeletingMedia(false);
-  };
-
-  return (
-    <div className="flex-1 flex flex-col h-full min-h-0 bg-zinc-100 dark:bg-zinc-950 overflow-y-auto animate-in fade-in duration-150">
-      {/* Top Navigation Header Bar */}
-      <div className="bg-white dark:bg-zinc-900 border-b border-zinc-200/90 dark:border-zinc-800 px-4 sm:px-6 py-3.5 flex items-center justify-between gap-3 shrink-0">
-        <div className="flex items-center gap-3 min-w-0">
-          <button
-            type="button"
-            onClick={onClose}
-            className="p-2 sm:px-2.5 sm:py-2 rounded-xl bg-zinc-100 dark:bg-zinc-800 hover:bg-zinc-200 dark:hover:bg-zinc-700 text-zinc-700 dark:text-zinc-200 text-xs font-black flex items-center justify-center transition-all cursor-pointer shadow-2xs active:scale-98 shrink-0"
-            title={`Back to All ${isPages ? 'Pages' : 'Events'}`}
-            aria-label={`Back to All ${isPages ? 'Pages' : 'Events'}`}
-          >
-            <ArrowLeft size={16} className="stroke-[2.5]" />
-          </button>
-
-          <h1 className="font-extrabold text-sm sm:text-base md:text-lg text-zinc-900 dark:text-zinc-100 truncate max-w-[280px] sm:max-w-[550px]">
-            {item.title}
-          </h1>
-        </div>
-
-        {/* More Icon Menu in Navigation Header */}
-        <div className="relative nav-more-menu-container shrink-0">
-          <button
-            type="button"
-            onClick={() => setShowMoreNavMenu((prev) => !prev)}
-            className="p-2 rounded-xl bg-zinc-100 dark:bg-zinc-800 hover:bg-zinc-200 dark:hover:bg-zinc-700 text-zinc-700 dark:text-zinc-200 transition-all cursor-pointer shadow-2xs active:scale-98 flex items-center justify-center min-w-[36px] min-h-[36px]"
-            title="More options"
-            aria-label="More options"
-          >
-            <MoreVertical size={16} />
-          </button>
-
-          {showMoreNavMenu && (
-            <div className="absolute right-0 top-full mt-1.5 w-44 bg-white dark:bg-zinc-900 rounded-2xl shadow-xl border border-zinc-200/80 dark:border-zinc-800 py-1.5 z-50 animate-in fade-in zoom-in-95 duration-100">
-              <button
-                type="button"
-                onClick={() => {
-                  setShowMoreNavMenu(false);
-                  onEdit();
-                }}
-                className="w-full px-3.5 py-2 text-xs font-bold text-zinc-700 dark:text-zinc-200 hover:bg-zinc-100 dark:hover:bg-zinc-800 flex items-center gap-2.5 transition-colors cursor-pointer text-left"
-              >
-                <Edit size={14} className="text-indigo-600 dark:text-indigo-400" />
-                <span>Edit {isPages ? 'Page' : 'Event'}</span>
-              </button>
-
-              {!isPages && (
-                <button
-                  type="button"
-                  onClick={() => {
-                    setShowMoreNavMenu(false);
-                    onToggleReminder();
-                  }}
-                  className="w-full px-3.5 py-2 text-xs font-bold text-zinc-700 dark:text-zinc-200 hover:bg-zinc-100 dark:hover:bg-zinc-800 flex items-center gap-2.5 transition-colors cursor-pointer text-left"
-                >
-                  {item.isReminded ? (
-                    <BellRing size={14} className="text-amber-500 dark:text-amber-400 shrink-0" />
-                  ) : (
-                    <Bell size={14} className="text-zinc-500 dark:text-zinc-400 shrink-0" />
-                  )}
-                  <span>{item.isReminded ? 'Reminded' : 'Remind Me'}</span>
-                </button>
-              )}
-            </div>
-          )}
-        </div>
-      </div>
-
-      {/* Hero Cover Banner */}
-      <div className="relative w-full aspect-video bg-zinc-900 shrink-0">
-        <img
-          src={
-            item.coverPhoto ||
-            'https://images.unsplash.com/photo-1618005182384-a83a8bd57fbe?w=800&auto=format&fit=crop&q=60'
-          }
-          alt={item.title}
-          className="w-full h-full object-cover"
-        />
-        <div className="absolute inset-0 bg-gradient-to-t from-black/50 via-transparent to-black/20" />
-      </div>
-
-      {/* Modal Description & Schedule Details */}
-      <div className="p-3.5 sm:p-6 border-b border-zinc-200/80 bg-zinc-50/50 shrink-0">
-          {(() => {
-            const descriptionText = item.description || 'No description provided.';
-            const isLongDescription = descriptionText.length > 120;
-
-            return (
-              <div className="space-y-1.5">
-                <p
-                  id="view-modal-description-text"
-                  className="text-xs sm:text-sm text-zinc-600 leading-relaxed whitespace-pre-line line-clamp-2 sm:line-clamp-3"
-                >
-                  {descriptionText}
-                </p>
-                {isLongDescription && (
-                  <button
-                    type="button"
-                    id="toggle-show-more-description-btn"
-                    onClick={() => setShowFullDescription(true)}
-                    className="inline-flex items-center text-xs font-bold text-zinc-900 hover:text-zinc-700 transition-colors cursor-pointer pt-0.5 min-h-[28px] focus:outline-none"
-                  >
-                    <span>Show More</span>
-                  </button>
-                )}
-
-                {/* Full Description Popup Modal */}
-                {showFullDescription && (
-                  <div className="fixed inset-0 z-70 bg-black/50 backdrop-blur-xs flex items-center justify-center p-4 animate-in fade-in duration-150">
-                    <div className="bg-white rounded-3xl max-w-lg w-full p-6 shadow-2xl border border-zinc-200/80 space-y-4 my-auto flex flex-col max-h-[85vh]">
-                      <div className="flex items-center justify-between border-b border-zinc-100 pb-3">
-                        <h3 className="text-sm font-extrabold text-zinc-900 tracking-tight">
-                          Full Description
-                        </h3>
-                        <button
-                          type="button"
-                          onClick={() => setShowFullDescription(false)}
-                          className="p-1 rounded-lg text-zinc-400 hover:text-zinc-700 hover:bg-zinc-100 transition-colors cursor-pointer"
-                          aria-label="Close description"
-                        >
-                          <X size={18} />
-                        </button>
-                      </div>
-                      <div className="overflow-y-auto pr-1 flex-1">
-                        <p className="text-xs sm:text-sm text-zinc-600 leading-relaxed whitespace-pre-line text-left">
-                          {descriptionText}
-                        </p>
-                      </div>
-                      <div className="pt-3 border-t border-zinc-100 flex justify-end">
-                        <button
-                          type="button"
-                          onClick={() => setShowFullDescription(false)}
-                          className="px-4 py-2 bg-zinc-900 hover:bg-zinc-800 text-white text-xs font-bold rounded-xl cursor-pointer shadow-2xs active:scale-98 transition-all"
-                        >
-                          Close
-                        </button>
-                      </div>
-                    </div>
-                  </div>
-                )}
-              </div>
-            );
-          })()}
-
-          {!isPages && (
-            <div className="mt-3 space-y-2.5">
-              <div className="flex flex-col sm:flex-row sm:items-center gap-2 sm:gap-3 text-xs font-semibold text-zinc-700">
-                <div className="flex items-center gap-1.5 bg-white px-3 py-1.5 rounded-xl border border-zinc-200 shadow-2xs">
-                  <Calendar size={14} className="text-amber-600 shrink-0" />
-                  <span>Starts: {item.startDate} ({item.startTime})</span>
-                </div>
-                <div className="flex items-center gap-1.5 bg-white px-3 py-1.5 rounded-xl border border-zinc-200 shadow-2xs">
-                  <Clock size={14} className="text-rose-600 shrink-0" />
-                  <span>Ends: {item.endDate} ({item.endTime})</span>
-                </div>
-              </div>
-
-              {/* Live Countdown Timer (Days, Hours, Minutes and Seconds) */}
-              {countdownInfo && (
-                <div className="p-3 sm:p-3.5 rounded-2xl bg-gradient-to-r from-amber-500/10 via-orange-500/10 to-rose-500/10 border border-amber-200 dark:border-amber-900/60 flex flex-col sm:flex-row sm:items-center justify-between gap-3 shadow-2xs">
-                  <div className="flex items-center gap-2.5">
-                    <div className="w-8 h-8 rounded-xl bg-amber-500 text-white flex items-center justify-center shrink-0 shadow-xs">
-                      <Clock size={16} className="animate-pulse" />
-                    </div>
-                    <div>
-                      <span className="text-[10px] font-black uppercase tracking-wider text-amber-700 dark:text-amber-400 block">
-                        {countdownInfo.status === 'upcoming'
-                          ? 'Event Starts In'
-                          : countdownInfo.status === 'live'
-                          ? 'Event Live Now • Remaining Time'
-                          : 'Event Status'}
-                      </span>
-                      <p className="text-xs sm:text-sm font-extrabold text-zinc-900 dark:text-zinc-100">
-                        {countdownInfo.text}
-                      </p>
-                    </div>
-                  </div>
-
-                  <div className="flex items-center gap-1.5 self-start sm:self-auto shrink-0">
-                    <div className="px-2 py-1 bg-white dark:bg-zinc-800 rounded-xl border border-amber-200/80 dark:border-zinc-700 text-center min-w-[44px] shadow-2xs">
-                      <span className="block text-xs sm:text-sm font-black text-zinc-900 dark:text-zinc-100">{countdownInfo.days}</span>
-                      <span className="block text-[8px] font-bold text-zinc-400 uppercase tracking-tight">Days</span>
-                    </div>
-                    <span className="font-bold text-amber-500 text-xs">:</span>
-                    <div className="px-2 py-1 bg-white dark:bg-zinc-800 rounded-xl border border-amber-200/80 dark:border-zinc-700 text-center min-w-[44px] shadow-2xs">
-                      <span className="block text-xs sm:text-sm font-black text-zinc-900 dark:text-zinc-100">{String(countdownInfo.hours).padStart(2, '0')}</span>
-                      <span className="block text-[8px] font-bold text-zinc-400 uppercase tracking-tight">Hours</span>
-                    </div>
-                    <span className="font-bold text-amber-500 text-xs">:</span>
-                    <div className="px-2 py-1 bg-white dark:bg-zinc-800 rounded-xl border border-amber-200/80 dark:border-zinc-700 text-center min-w-[44px] shadow-2xs">
-                      <span className="block text-xs sm:text-sm font-black text-zinc-900 dark:text-zinc-100">{String(countdownInfo.minutes).padStart(2, '0')}</span>
-                      <span className="block text-[8px] font-bold text-zinc-400 uppercase tracking-tight">Mins</span>
-                    </div>
-                    <span className="font-bold text-amber-500 text-xs">:</span>
-                    <div className="px-2 py-1 bg-white dark:bg-zinc-800 rounded-xl border border-amber-200/80 dark:border-zinc-700 text-center min-w-[44px] shadow-2xs">
-                      <span className="block text-xs sm:text-sm font-black text-amber-600 dark:text-amber-400">{String(countdownInfo.seconds).padStart(2, '0')}</span>
-                      <span className="block text-[8px] font-bold text-zinc-400 uppercase tracking-tight">Secs</span>
-                    </div>
-                  </div>
-                </div>
-              )}
-            </div>
-          )}
-        </div>
-
-        {/* Content Tabs: Videos, Shorts, Showbiz News, Photos, Polls, Quiz, Shopping + Search Input in Header */}
-        <div className="px-3.5 sm:px-6 py-2.5 sm:py-3 border-b border-zinc-200 dark:border-zinc-800 bg-white dark:bg-zinc-900 flex flex-col md:flex-row md:items-center justify-between gap-2.5 shrink-0">
-          <div className="flex items-center gap-1 overflow-x-auto no-scrollbar py-0.5 -mx-1 px-1 touch-pan-x scroll-smooth" style={{ WebkitOverflowScrolling: 'touch', overscrollBehaviorX: 'contain' }}>
-            {(['Videos', 'Shorts', 'Showbiz News', 'Photos', 'Polls', 'Quizzes', 'Shopping'] as SubTab[]).map((tab) => {
-              const isActive = activeTab === tab;
-              return (
-                <button
-                  key={tab}
-                  type="button"
-                  onClick={() => {
-                    setActiveTab(tab);
-                  }}
-                  className={`px-2.5 sm:px-3.5 py-1.5 sm:py-2 text-xs font-bold border-b-2 transition-all cursor-pointer whitespace-nowrap flex items-center gap-1.5 min-h-[36px] ${
-                    isActive
-                      ? 'border-zinc-900 dark:border-white text-zinc-900 dark:text-white font-extrabold'
-                      : 'border-transparent text-zinc-500 dark:text-zinc-400 hover:text-zinc-800 dark:hover:text-white'
-                  }`}
-                >
-                  <span>{tab === 'Quizzes' ? 'Quiz' : tab}</span>
-                </button>
-              );
-            })}
-          </div>
-
-          <div className="flex items-center gap-2.5 w-full sm:w-auto">
-            {/* Search input field to filter tabItems */}
-            <div className="relative w-full sm:w-52 md:w-60">
-              <input
-                type="text"
-                value={searchQuery}
-                onChange={(e) => setSearchQuery(e.target.value)}
-                placeholder={`Search ${activeTab === 'Quizzes' ? 'quiz' : activeTab.toLowerCase()} by title...`}
-                className="w-full pl-8 pr-7 py-2 text-xs bg-zinc-50 dark:bg-zinc-800 border border-zinc-200 dark:border-zinc-700 rounded-xl focus:outline-none focus:ring-2 focus:ring-zinc-900 dark:focus:ring-zinc-100 text-zinc-900 dark:text-white placeholder:text-zinc-400 min-h-[38px] sm:min-h-0"
-              />
-              <Search size={14} className="absolute left-2.5 top-1/2 -translate-y-1/2 text-zinc-400 pointer-events-none" />
-              {searchQuery && (
-                <button
-                  type="button"
-                  onClick={() => setSearchQuery('')}
-                  className="absolute right-2 top-1/2 -translate-y-1/2 text-zinc-400 hover:text-zinc-600 p-1 cursor-pointer"
-                  title="Clear search"
-                >
-                  <X size={13} />
-                </button>
-              )}
-            </div>
-          </div>
-        </div>
-
-        {/* Tab Items Container */}
-        <div className="p-3.5 sm:p-6 overflow-y-auto flex-1 min-h-[220px]">
-          {tabLoading ? (
-            <div className="space-y-3">
-              <div className="flex items-center gap-2 text-xs text-zinc-500">
-                <span className="w-1.5 h-1.5 rounded-full bg-amber-500 animate-pulse" />
-                <span>Loading {activeTab}...</span>
-              </div>
-              <ItemCardSkeletonGrid activeSubTab={activeTab} count={3} />
-            </div>
-          ) : tabItems.length === 0 ? (
-            <div className="h-40 flex flex-col items-center justify-center text-center p-4 bg-zinc-50 rounded-2xl border border-dashed border-zinc-200">
-              <p className="text-xs font-bold text-zinc-700">
-                {isPages
-                  ? `No ${activeTab} linked to this page yet`
-                  : `No ${activeTab} matched with Event Location "${itemLocationValue}"`}
-              </p>
-              <p className="text-[11px] text-zinc-400 mt-1 max-w-sm">
-                {isPages
-                  ? `When creating new ${activeTab}, select "${item.title}" in the Page dropdown to link them here.`
-                  : `When creating new ${activeTab}, select "${itemLocationValue}" in the Event Location dropdown to link them here.`}
-              </p>
-            </div>
-          ) : filteredTabItems.length === 0 ? (
-            <div className="h-40 flex flex-col items-center justify-center text-center p-4 bg-zinc-50 rounded-2xl border border-dashed border-zinc-200">
-              <Search size={22} className="text-zinc-400 mb-1.5" />
-              <p className="text-xs font-bold text-zinc-700">
-                No {activeTab === 'Quizzes' ? 'quizzes' : activeTab.toLowerCase()} found matching "{searchQuery}"
-              </p>
-              <button
-                type="button"
-                onClick={() => setSearchQuery('')}
-                className="mt-2 text-xs text-zinc-900 font-bold underline hover:text-zinc-700 cursor-pointer"
-              >
-                Clear search filter
-              </button>
-            </div>
-          ) : (
-            <motion.div
-              key={`${activeTab}-${searchQuery}`}
-              initial="hidden"
-              animate="show"
-              variants={{
-                hidden: { opacity: 0 },
-                show: {
-                  opacity: 1,
-                  transition: {
-                    staggerChildren: 0.04,
-                    delayChildren: 0.02
-                  }
-                }
-              }}
-              className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4 sm:gap-5"
-            >
-              {filteredTabItems.map((media) => {
-                const isMediaPublished = media.visibility === 'Published' || media.visibility === 'Public' || !media.visibility;
-                
-                // Determine cover image URL for each media type
-                let coverImgUrl = media.coverPhoto;
-                if (activeTab === 'Shopping') {
-                  coverImgUrl = media.photo || media.coverPhoto || 'https://images.unsplash.com/photo-1523275335684-37898b6baf30?w=800&auto=format&fit=crop&q=60';
-                } else if (activeTab === 'Videos' || activeTab === 'Shorts') {
-                  coverImgUrl = getVideoThumbnail(media.videoUrl, media.coverPhoto) || media.coverPhoto || 'https://images.unsplash.com/photo-1574717024653-61fd2cf4d44d?w=800&auto=format&fit=crop&q=60';
-                } else if (activeTab === 'Photos') {
-                  coverImgUrl = media.coverPhoto || media.photoUrl || (Array.isArray(media.photos) && media.photos[0]) || 'https://images.unsplash.com/photo-1516035069371-29a1b244cc32?w=800&auto=format&fit=crop&q=60';
-                } else if (activeTab === 'Showbiz News') {
-                  coverImgUrl = media.coverPhoto || 'https://images.unsplash.com/photo-1504711434969-e33886168f5c?w=800&auto=format&fit=crop&q=60';
-                } else if (activeTab === 'Polls') {
-                  coverImgUrl = media.coverPhoto || 'https://images.unsplash.com/photo-1540910419892-4a36d2c3266c?w=800&auto=format&fit=crop&q=60';
-                } else if (activeTab === 'Quizzes') {
-                  coverImgUrl = media.coverPhoto || 'https://images.unsplash.com/photo-1606326608606-aa0b62935f2b?w=800&auto=format&fit=crop&q=60';
-                }
-
-                const itemSingularLabel = activeTab === 'Quizzes' ? 'Quiz' : activeTab === 'Showbiz News' ? 'News' : activeTab === 'Shopping' ? 'Shopping' : activeTab === 'Shorts' ? 'Shorts' : activeTab.slice(0, -1);
-                const mediaDescription = media.description || media.document || media.summary || media.question || media.videoUrl || 'No description provided.';
-
-                return (
-                  <motion.div
-                    key={media.id}
-                    variants={{
-                      hidden: { opacity: 0, y: 14, scale: 0.98 },
-                      show: {
-                        opacity: 1,
-                        y: 0,
-                        scale: 1,
-                        transition: {
-                          duration: 0.28,
-                          ease: [0.22, 1, 0.36, 1]
-                        }
-                      }
-                    }}
-                    whileHover={{ y: -3, transition: { duration: 0.18, ease: 'easeOut' } }}
-                    className="bg-white border border-zinc-200/90 rounded-2xl sm:rounded-3xl shadow-2xs overflow-hidden flex flex-col justify-between hover:shadow-md transition-shadow duration-200 group"
-                  >
-                    {/* Cover Photo Banner */}
-                    <div className={`relative ${activeTab === 'Shopping' ? 'aspect-square sm:h-52' : 'h-36 sm:h-40'} bg-zinc-100 overflow-hidden shrink-0`}>
-                      <img
-                        src={coverImgUrl}
-                        alt={media.title || 'Cover'}
-                        className="w-full h-full object-cover group-hover:scale-105 transition-transform duration-300"
-                      />
-                      <div className="absolute inset-0 bg-gradient-to-t from-black/60 via-black/10 to-transparent pointer-events-none" />
-
-                      {/* Visibility Badge */}
-                      <div className="absolute top-3 left-3">
-                        <span
-                          className={`px-2.5 py-1 rounded-full text-[10px] font-black uppercase tracking-wider backdrop-blur-md flex items-center gap-1.5 shadow-2xs ${
-                            isMediaPublished
-                              ? 'bg-emerald-600/90 text-white border border-emerald-400/40'
-                              : 'bg-zinc-800/90 text-zinc-200 border border-zinc-600/40'
-                          }`}
-                        >
-                          {isMediaPublished ? <Globe size={11} /> : <Lock size={11} />}
-                          <span>{media.visibility || 'Public'}</span>
-                        </span>
-                      </div>
-
-                      {/* Price Badge for Shopping */}
-                      {activeTab === 'Shopping' && media.pricing && (
-                        <div className="absolute bottom-3 left-3">
-                          <span className="px-2.5 py-1 rounded-xl bg-emerald-600/95 text-white font-extrabold text-xs shadow-md backdrop-blur-xs flex items-center gap-1 border border-emerald-400/30">
-                            {String(media.pricing).startsWith('₱') || String(media.pricing).startsWith('$') || String(media.pricing).startsWith('€') || String(media.pricing).startsWith('£')
-                              ? media.pricing
-                              : `₱${parseFloat(media.pricing).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`}
-                          </span>
-                        </div>
-                      )}
-
-                      {/* More Icon & Dropdown Menu */}
-                      <div className="absolute top-3 right-3 card-more-menu-container">
-                        <button
-                          type="button"
-                          onClick={(e) => {
-                            e.stopPropagation();
-                            setActiveMediaMenuId(activeMediaMenuId === media.id ? null : media.id);
-                          }}
-                          className="p-1.5 rounded-full bg-black/60 hover:bg-black/80 text-white backdrop-blur-md transition-colors cursor-pointer"
-                          title="More options"
-                        >
-                          <MoreVertical size={16} />
-                        </button>
-
-                        {/* Dropdown Menu */}
-                        {activeMediaMenuId === media.id && (
-                          <div className="absolute right-0 top-9 w-44 bg-white border border-zinc-200 rounded-2xl shadow-xl py-1.5 z-30 animate-in fade-in zoom-in-95 duration-100">
-                            <button
-                              type="button"
-                              onClick={() => {
-                                setActiveMediaMenuId(null);
-                                if (activeTab === 'Shopping') {
-                                  setSelectedShoppingItem(media as ProductItem);
-                                } else {
-                                  setSelectedMediaDetail(media);
-                                }
-                              }}
-                              className="w-full px-3.5 py-2 text-xs font-semibold text-zinc-700 hover:bg-zinc-100 flex items-center gap-2.5 transition-colors cursor-pointer"
-                            >
-                              <Eye size={14} className="text-zinc-500" />
-                              <span>View {activeTab === 'Shopping' ? 'Shopping' : 'Details'}</span>
-                            </button>
-                            <div className="my-1 border-t border-zinc-100" />
-                            <button
-                              type="button"
-                              onClick={() => {
-                                setActiveMediaMenuId(null);
-                                setItemToDelete(media);
-                              }}
-                              className="w-full px-3.5 py-2 text-xs font-semibold text-rose-600 hover:bg-rose-50 flex items-center gap-2.5 transition-colors cursor-pointer"
-                            >
-                              <Trash2 size={14} />
-                              <span>Delete {itemSingularLabel}</span>
-                            </button>
-                          </div>
-                        )}
-                      </div>
-                    </div>
-
-                    {/* Card Body */}
-                    <div className="p-4 flex-1 flex flex-col justify-between">
-                      <div>
-                        {activeTab === 'Shopping' && media.tags && Array.isArray(media.tags) && media.tags.length > 0 && (
-                          <div className="flex flex-wrap gap-1 mb-2">
-                            {media.tags.map((t: string) => {
-                              const style = getTagStyle(t);
-                              return (
-                                <span key={t} className={`px-2 py-0.5 rounded-md text-[10px] font-bold border ${style.bg} ${style.text} ${style.border}`}>
-                                  #{t}
-                                </span>
-                              );
-                            })}
-                          </div>
-                        )}
-                        <h4 className="text-sm font-extrabold text-zinc-900 leading-snug line-clamp-1">
-                          <HighlightText text={media.title || 'Untitled'} query={searchQuery} />
-                        </h4>
-                        <p className="text-xs text-zinc-500 mt-1.5 line-clamp-2 leading-relaxed min-h-[32px]">
-                          {mediaDescription}
-                        </p>
-                      </div>
-
-                      {/* View Button Footer */}
-                      <div className="mt-4 pt-3 border-t border-zinc-100 flex items-center gap-2">
-                        <button
-                          type="button"
-                          onClick={() => {
-                            if (activeTab === 'Shopping') {
-                              setSelectedShoppingItem(media as ProductItem);
-                            } else {
-                              setSelectedMediaDetail(media);
-                            }
-                          }}
-                          className="w-full py-2 text-xs font-bold rounded-xl bg-zinc-900 hover:bg-zinc-800 text-white transition-all cursor-pointer flex items-center justify-center gap-1.5 shadow-2xs active:scale-98"
-                        >
-                          <Eye size={14} />
-                          <span>View {itemSingularLabel}</span>
-                        </button>
-                      </div>
-                    </div>
-                  </motion.div>
-                );
-              })}
-            </motion.div>
-          )}
-        </div>
-
-        {/* Media Item Detail Preview Modal */}
-        {selectedMediaDetail && (
-          <ItemDetailModal
-            item={selectedMediaDetail}
-            subTab={activeTab}
-            onClose={() => setSelectedMediaDetail(null)}
-            onDelete={() => {
-              setItemToDelete(selectedMediaDetail);
-              setSelectedMediaDetail(null);
-            }}
-          />
-        )}
-
-        {/* Shopping Item Detail Preview Modal */}
-        {selectedShoppingItem && (
-          <ViewShoppingModal
-            product={selectedShoppingItem}
-            onClose={() => setSelectedShoppingItem(null)}
-            onAddToCart={(qty) => handleAddToCart(selectedShoppingItem, qty)}
-            onCheckout={(qty) => {
-              setCheckoutShoppingProduct({ product: selectedShoppingItem, quantity: qty });
-              setSelectedShoppingItem(null);
-            }}
-          />
-        )}
-
-        {/* Direct Checkout Modal for Shopping */}
-        {checkoutShoppingProduct && (
-          <CheckoutModal
-            currentUser={currentUser}
-            currentUserProfile={currentUserProfile}
-            directProduct={checkoutShoppingProduct.product}
-            directQuantity={checkoutShoppingProduct.quantity}
-            onClose={() => setCheckoutShoppingProduct(null)}
-            onSuccess={(order) => {
-              setCheckoutShoppingProduct(null);
-              onActionNotice?.(`Order placed successfully! Order ID: #${order.id.slice(-6)}`);
-              window.dispatchEvent(new Event('dmm-order-placed'));
-            }}
-          />
-        )}
-
-        {/* Confirmation Modal for Deleting linked media item */}
-        {itemToDelete && (
-          <div className="fixed inset-0 z-60 bg-black/70 backdrop-blur-xs flex items-center justify-center p-4 animate-in fade-in duration-150">
-            <div className="bg-white rounded-3xl max-w-md w-full p-6 shadow-2xl border border-zinc-200 space-y-4 my-auto">
-              <div className="flex items-start gap-3.5">
-                <div className="w-10 h-10 rounded-2xl bg-rose-100 text-rose-600 flex items-center justify-center shrink-0">
-                  <Trash2 size={20} />
-                </div>
-                <div className="min-w-0">
-                  <h3 className="text-base font-black text-zinc-900 leading-tight">
-                    {getDeleteLabel(activeTab)} from {isPages ? 'Page' : 'Event'}?
-                  </h3>
-                  <p className="text-xs text-zinc-500 mt-1">
-                    Are you sure you want to delete <span className="font-bold text-zinc-800">"{itemToDelete.title || 'this item'}"</span>? It will be moved to trash and scheduled for deletion in 100 days.
-                  </p>
-                </div>
-              </div>
-
-              <div className="pt-2 flex items-center justify-end gap-2.5">
-                <button
-                  type="button"
-                  disabled={isDeletingMedia}
-                  onClick={() => setItemToDelete(null)}
-                  className="px-4 py-2 text-xs font-bold text-zinc-700 bg-zinc-100 hover:bg-zinc-200 rounded-xl transition-colors cursor-pointer"
-                >
-                  Cancel
-                </button>
-                <button
-                  type="button"
-                  disabled={isDeletingMedia}
-                  onClick={() => handleDeleteLinkedMedia(itemToDelete)}
-                  className="px-4 py-2 text-xs font-bold text-white bg-rose-600 hover:bg-rose-700 rounded-xl transition-colors flex items-center gap-1.5 cursor-pointer shadow-sm shadow-rose-200"
-                >
-                  {isDeletingMedia ? (
-                    <>
-                      <Loader2 size={13} className="animate-spin" />
-                      <span>Deleting...</span>
-                    </>
-                  ) : (
-                    <>
-                      <Trash2 size={13} />
-                      <span>{getDeleteLabel(activeTab)}</span>
-                    </>
-                  )}
-                </button>
-              </div>
-            </div>
-          </div>
-        )}
-    </div>
-  );
-}
 
 // -------------------------------------------------------------
 // SUB-COMPONENT: DELETED ITEMS MODAL (SCHEDULED DELETION IN 100 DAYS)
@@ -3429,8 +2689,8 @@ interface DeletedItemsModalProps {
   type: 'Pages' | 'Events' | 'Shopping' | 'Products';
   items: any[];
   onClose: () => void;
-  onRestore: (item: any) => Promise<void> | void;
-  onPermanentDelete: (item: any) => Promise<void> | void;
+  onRestore: (item: any, silent?: boolean) => Promise<void> | void;
+  onPermanentDelete: (item: any, silent?: boolean) => Promise<void> | void;
 }
 
 function DeletedItemsModal({
@@ -3441,19 +2701,149 @@ function DeletedItemsModal({
   onPermanentDelete
 }: DeletedItemsModalProps) {
   const isPages = type === 'Pages';
+  const isEvents = type === 'Events';
+  const singularLabel = isPages ? 'Page' : isEvents ? 'Event' : 'Product';
+  const pluralLabel = isPages ? 'Pages' : isEvents ? 'Events' : 'Products';
+  const pluralLower = pluralLabel.toLowerCase();
+
+  const [searchQuery, setSearchQuery] = useState('');
+  const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set());
   const [itemToDeleteConfirm, setItemToDeleteConfirm] = useState<any | null>(null);
-  const [showBulkDeleteConfirm, setShowBulkDeleteConfirm] = useState(false);
+  const [bulkDeleteConfirmMode, setBulkDeleteConfirmMode] = useState<'selected' | 'all' | null>(null);
   const [isDeletingFromFirestore, setIsDeletingFromFirestore] = useState(false);
+  const [isBulkRestoring, setIsBulkRestoring] = useState(false);
   const [statusMessage, setStatusMessage] = useState<string>('');
   const [processingId, setProcessingId] = useState<string | null>(null);
 
+  const isBusy = isDeletingFromFirestore || isBulkRestoring || processingId !== null;
+
+  useEffect(() => {
+    const validIds = new Set(items.map((it) => it.id));
+    setSelectedIds((prev) => {
+      const next = new Set<string>();
+      prev.forEach((id) => {
+        if (validIds.has(id)) next.add(id);
+      });
+      return next.size === prev.size ? prev : next;
+    });
+  }, [items]);
+
+  useEffect(() => {
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.key !== 'Escape' || isBusy) return;
+      if (itemToDeleteConfirm) {
+        setItemToDeleteConfirm(null);
+        return;
+      }
+      if (bulkDeleteConfirmMode) {
+        setBulkDeleteConfirmMode(null);
+        return;
+      }
+      onClose();
+    };
+    document.addEventListener('keydown', handleKeyDown);
+    return () => document.removeEventListener('keydown', handleKeyDown);
+  }, [isBusy, itemToDeleteConfirm, bulkDeleteConfirmMode, onClose]);
+
+  const sortedItems = useMemo(() => {
+    return [...items].sort((a, b) => {
+      const aMs = parseDate(a?.deletedAt)?.getTime() ?? 0;
+      const bMs = parseDate(b?.deletedAt)?.getTime() ?? 0;
+      return bMs - aMs;
+    });
+  }, [items]);
+
+  const filteredItems = useMemo(() => {
+    const q = searchQuery.trim().toLowerCase();
+    if (!q) return sortedItems;
+    return sortedItems.filter((it) => {
+      const tagsStr = Array.isArray(it.tags) ? it.tags.join(' ').toLowerCase() : '';
+      const ownerStr = [
+        it.creatorDisplayName,
+        it.ownerName,
+        it.owner,
+        it.organizer,
+        it.creatorUsername,
+        it.username,
+        it.pageUsername
+      ]
+        .filter(Boolean)
+        .join(' ')
+        .toLowerCase();
+      const locStr = [it.eventLocation, it.location, it.pageLocation]
+        .filter(Boolean)
+        .join(' ')
+        .toLowerCase();
+      return (
+        String(it.title || '').toLowerCase().includes(q) ||
+        String(it.description || '').toLowerCase().includes(q) ||
+        String(it.category || '').toLowerCase().includes(q) ||
+        tagsStr.includes(q) ||
+        ownerStr.includes(q) ||
+        locStr.includes(q)
+      );
+    });
+  }, [sortedItems, searchQuery]);
+
+  const selectedCount = useMemo(() => {
+    const validIds = new Set(items.map((it) => it.id));
+    let count = 0;
+    selectedIds.forEach((id) => {
+      if (validIds.has(id)) count += 1;
+    });
+    return count;
+  }, [selectedIds, items]);
+
+  const isAllFilteredSelected =
+    filteredItems.length > 0 && filteredItems.every((it) => selectedIds.has(it.id));
+
+  const toggleSelectItem = (id: string) => {
+    setSelectedIds((prev) => {
+      const next = new Set(prev);
+      if (next.has(id)) next.delete(id);
+      else next.add(id);
+      return next;
+    });
+  };
+
+  const toggleSelectAllFiltered = () => {
+    if (filteredItems.length === 0) return;
+    setSelectedIds((prev) => {
+      const next = new Set(prev);
+      if (isAllFilteredSelected) {
+        filteredItems.forEach((it) => next.delete(it.id));
+      } else {
+        filteredItems.forEach((it) => next.add(it.id));
+      }
+      return next;
+    });
+  };
+
   const handleRestoreClick = async (item: any) => {
+    if (isBusy) return;
     setProcessingId(item.id);
     try {
-      await onRestore(item);
-      setStatusMessage(`"${item.title || (isPages ? 'Page' : 'Event')}" restored successfully!`);
+      await onRestore(item, false);
+      setStatusMessage(`"${item.title || singularLabel}" restored successfully.`);
     } finally {
       setProcessingId(null);
+    }
+  };
+
+  const handleRestoreSelected = async () => {
+    const targets = items.filter((it) => selectedIds.has(it.id));
+    if (targets.length === 0 || isBusy) return;
+    setIsBulkRestoring(true);
+    try {
+      for (const item of targets) {
+        await onRestore(item, true);
+      }
+      setSelectedIds(new Set());
+      setStatusMessage(
+        `${targets.length} ${targets.length === 1 ? singularLabel.toLowerCase() : pluralLower} restored successfully.`
+      );
+    } finally {
+      setIsBulkRestoring(false);
     }
   };
 
@@ -3461,36 +2851,37 @@ function DeletedItemsModal({
     if (!item) return;
     setIsDeletingFromFirestore(true);
     try {
-      await onPermanentDelete(item);
-      setStatusMessage(`"${item.title || (isPages ? 'Page' : 'Event')}" permanently deleted from Firestore.`);
+      await onPermanentDelete(item, false);
+      setStatusMessage(`"${item.title || singularLabel}" permanently deleted.`);
       setItemToDeleteConfirm(null);
     } finally {
       setIsDeletingFromFirestore(false);
     }
   };
 
-  const handleRestoreAll = async () => {
-    if (items.length === 0) return;
-    setIsDeletingFromFirestore(true);
-    try {
-      for (const item of items) {
-        await onRestore(item);
-      }
-      setStatusMessage(`All ${items.length} ${isPages ? 'pages' : 'events'} restored successfully!`);
-    } finally {
-      setIsDeletingFromFirestore(false);
+  const bulkTargetItems = useMemo(() => {
+    if (bulkDeleteConfirmMode === 'selected') {
+      return items.filter((it) => selectedIds.has(it.id));
     }
-  };
+    if (bulkDeleteConfirmMode === 'all') {
+      return items;
+    }
+    return [];
+  }, [bulkDeleteConfirmMode, items, selectedIds]);
 
   const executeBulkDeletePermanent = async () => {
-    if (items.length === 0) return;
+    if (bulkTargetItems.length === 0) return;
     setIsDeletingFromFirestore(true);
     try {
-      for (const item of items) {
-        await onPermanentDelete(item);
+      for (const item of bulkTargetItems) {
+        await onPermanentDelete(item, true);
       }
-      setStatusMessage(`All ${items.length} ${isPages ? 'pages' : 'events'} permanently deleted from Firestore.`);
-      setShowBulkDeleteConfirm(false);
+      const deletedCount = bulkTargetItems.length;
+      setSelectedIds(new Set());
+      setStatusMessage(
+        `${deletedCount} ${deletedCount === 1 ? singularLabel.toLowerCase() : pluralLower} permanently deleted.`
+      );
+      setBulkDeleteConfirmMode(null);
     } finally {
       setIsDeletingFromFirestore(false);
     }
@@ -3499,186 +2890,337 @@ function DeletedItemsModal({
   return (
     <div
       id="deleted-pages-events-modal-overlay"
-      className="fixed inset-0 z-50 bg-black/60 backdrop-blur-xs flex items-center justify-center p-2.5 sm:p-4 md:p-6 overflow-y-auto animate-in fade-in duration-150"
+      onClick={(e) => {
+        if (e.target === e.currentTarget && !isBusy && !itemToDeleteConfirm && !bulkDeleteConfirmMode) {
+          onClose();
+        }
+      }}
+      className="fixed inset-0 z-50 bg-slate-950/65 backdrop-blur-xs flex items-center justify-center p-2.5 sm:p-4 md:p-6 overflow-y-auto animate-in fade-in duration-150"
     >
       <div
         id="deleted-pages-events-modal-card"
-        className="w-full max-w-2xl bg-white border border-zinc-200 rounded-2xl sm:rounded-3xl shadow-2xl p-4 sm:p-6 relative my-auto max-h-[92vh] sm:max-h-[90vh] flex flex-col"
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby="deleted-pages-events-modal-title"
+        className="w-full max-w-3xl bg-white dark:bg-[#0F172A] border border-slate-200 dark:border-[#1E293B] rounded-2xl shadow-2xl p-4 sm:p-6 relative my-auto max-h-[92vh] sm:max-h-[90vh] flex flex-col"
       >
         {/* Header */}
-        <div className="flex items-start justify-between pb-3.5 border-b border-zinc-200 shrink-0 gap-3">
-          <div className="min-w-0">
-            <div className="flex items-center gap-2 flex-wrap mb-1">
-              <span className="px-2.5 py-0.5 rounded-full text-[10px] font-black uppercase tracking-wider bg-rose-100 text-rose-800 flex items-center gap-1">
-                <Trash2 size={11} />
-                <span>{isPages ? 'Pages' : 'Events'} &bull; Trash</span>
-              </span>
-              <span className="px-2.5 py-0.5 rounded-full text-[10px] font-black uppercase tracking-wider bg-amber-100 text-amber-900 flex items-center gap-1 border border-amber-200/60">
-                <Clock size={11} />
-                <span>Scheduled Deletion: 100 Days</span>
-              </span>
+        <div className="flex items-start justify-between pb-3.5 border-b border-slate-200 dark:border-[#1E293B] shrink-0 gap-3">
+          <div className="flex items-center gap-3 min-w-0">
+            <div className="w-9 h-9 rounded-xl bg-slate-100 dark:bg-[#1E293B] border border-slate-200 dark:border-[#334155] text-[#0F172A] dark:text-[#F8FAFC] flex items-center justify-center shrink-0">
+              <Trash2 size={17} />
             </div>
-            <h3 className="text-base sm:text-xl font-black text-zinc-900 leading-tight">
-              Deleted {isPages ? 'Pages' : 'Events'}
-            </h3>
-            <p className="text-[11px] sm:text-xs text-zinc-500 font-medium mt-0.5">
-              Manage deleted {isPages ? 'pages' : 'events'} scheduled for permanent deletion in 100 days
-            </p>
+            <div className="min-w-0">
+              <h3
+                id="deleted-pages-events-modal-title"
+                className="text-base sm:text-xl font-extrabold text-[#0F172A] dark:text-[#F8FAFC] leading-tight"
+              >
+                Deleted {pluralLabel}
+              </h3>
+              <p className="text-[11px] sm:text-xs text-[#64748B] dark:text-[#94A3B8] font-medium mt-0.5 tabular-nums">
+                {items.length} {items.length === 1 ? singularLabel.toLowerCase() : pluralLower} in trash &bull; Scheduled deletion after 100 days
+              </p>
+            </div>
           </div>
           <button
             type="button"
             id="close-deleted-modal-btn"
-            onClick={onClose}
-            className="p-2 text-zinc-400 hover:text-zinc-700 hover:bg-zinc-100 rounded-xl transition-colors cursor-pointer min-h-[38px] min-w-[38px] flex items-center justify-center shrink-0"
-            aria-label="Close modal"
+            onClick={() => !isBusy && onClose()}
+            disabled={isBusy}
+            className="w-9 h-9 text-[#64748B] dark:text-[#94A3B8] hover:text-[#0F172A] dark:hover:text-[#F8FAFC] hover:bg-slate-100 dark:hover:bg-[#1E293B] rounded-xl transition-colors cursor-pointer flex items-center justify-center shrink-0 disabled:opacity-45"
+            aria-label={`Close Deleted ${pluralLabel}`}
+            title="Close"
           >
-            <X size={20} />
+            <X size={19} />
           </button>
         </div>
 
-        {/* Schedule Policy Notice Banner */}
-        <div className="my-3.5 p-3.5 bg-amber-50/90 border border-amber-200/90 rounded-2xl flex items-start gap-3 text-amber-950 shrink-0 shadow-2xs">
-          <Clock size={18} className="text-amber-600 shrink-0 mt-0.5" />
-          <div className="text-xs space-y-1">
-            <p className="font-black text-amber-950">
-              Schedule deletion in 100 days click Restore or Delete Permanently
-            </p>
-            <p className="text-amber-800 leading-relaxed text-[11px]">
-              {isPages ? 'Pages' : 'Events'} moved to trash will be automatically purged after 100 days. Click{' '}
-              <span className="font-bold text-zinc-900 underline">Restore</span> to recover an
-              item to your active dashboard, or{' '}
-              <span className="font-bold text-rose-700 underline">Delete Permanently</span> to
-              remove it right now from Cloud Firestore.
-            </p>
+        {/* Search + Select All Controls */}
+        {items.length > 0 && (
+          <div className="pt-3.5 pb-2.5 space-y-2.5 shrink-0">
+            <div className="flex flex-col sm:flex-row sm:items-center gap-2.5">
+              <div className="relative flex-1 min-w-0">
+                <Search
+                  size={15}
+                  className="absolute left-3 top-1/2 -translate-y-1/2 text-[#64748B] dark:text-[#94A3B8] pointer-events-none"
+                />
+                <input
+                  type="text"
+                  value={searchQuery}
+                  onChange={(e) => setSearchQuery(e.target.value)}
+                  placeholder={`Search deleted ${pluralLower}...`}
+                  aria-label={`Search deleted ${pluralLower}`}
+                  className="w-full h-9 pl-9 pr-8 text-xs bg-slate-50 dark:bg-[#1E293B] border border-slate-200 dark:border-[#334155] rounded-xl text-[#0F172A] dark:text-[#F8FAFC] placeholder:text-[#64748B] dark:placeholder:text-[#94A3B8] focus:outline-none focus:ring-2 focus:ring-[#2563EB] dark:focus:ring-[#60A5FA] transition-all"
+                />
+                {searchQuery && (
+                  <button
+                    type="button"
+                    onClick={() => setSearchQuery('')}
+                    aria-label="Clear deleted search"
+                    title="Clear search"
+                    className="absolute right-2 top-1/2 -translate-y-1/2 p-1 rounded-md text-[#64748B] dark:text-[#94A3B8] hover:text-[#0F172A] dark:hover:text-[#F8FAFC] hover:bg-slate-200 dark:hover:bg-[#334155] cursor-pointer"
+                  >
+                    <X size={13} />
+                  </button>
+                )}
+              </div>
+
+              <div className="flex items-center gap-2 shrink-0">
+                <button
+                  type="button"
+                  onClick={toggleSelectAllFiltered}
+                  disabled={filteredItems.length === 0 || isBusy}
+                  className={`inline-flex items-center justify-center gap-1.5 h-9 px-3 rounded-xl text-xs font-semibold border transition-colors whitespace-nowrap cursor-pointer disabled:opacity-45 ${
+                    isAllFilteredSelected
+                      ? 'bg-[#2563EB] text-white border-[#2563EB]'
+                      : 'bg-slate-50 dark:bg-[#1E293B] text-[#0F172A] dark:text-[#F8FAFC] border-slate-200 dark:border-[#334155] hover:bg-slate-100 dark:hover:bg-[#334155]'
+                  }`}
+                >
+                  {isAllFilteredSelected ? <CheckSquare size={14} /> : <Square size={14} />}
+                  <span>{isAllFilteredSelected ? 'All Selected' : 'Select All'}</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setBulkDeleteConfirmMode('all')}
+                  disabled={items.length === 0 || isBusy}
+                  className="inline-flex items-center justify-center gap-1.5 h-9 px-3 rounded-xl text-xs font-semibold bg-rose-50 dark:bg-rose-950/30 hover:bg-rose-100 dark:hover:bg-rose-950/50 text-rose-700 dark:text-rose-300 border border-rose-200 dark:border-rose-900/50 transition-colors whitespace-nowrap cursor-pointer disabled:opacity-45"
+                >
+                  <Trash2 size={13} />
+                  <span>Empty Trash</span>
+                </button>
+              </div>
+            </div>
+
+            {/* Bulk Selection Action Strip */}
+            <AnimatePresence>
+              {selectedCount > 0 && (
+                <motion.div
+                  initial={{ opacity: 0, y: -4 }}
+                  animate={{ opacity: 1, y: 0 }}
+                  exit={{ opacity: 0, y: -4 }}
+                  transition={{ duration: 0.14 }}
+                  className="px-3 py-2 rounded-xl bg-[#EFF6FF] dark:bg-[#1E293B] border border-[#BFDBFE] dark:border-[#3B82F6]/40 flex flex-wrap items-center justify-between gap-2"
+                >
+                  <span className="text-xs font-semibold text-[#1D4ED8] dark:text-[#93C5FD] tabular-nums">
+                    {selectedCount} selected
+                  </span>
+                  <div className="flex items-center gap-2 flex-wrap">
+                    <button
+                      type="button"
+                      onClick={handleRestoreSelected}
+                      disabled={isBusy}
+                      className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold bg-[#2563EB] hover:bg-[#1D4ED8] text-white transition-colors cursor-pointer disabled:opacity-50"
+                    >
+                      {isBulkRestoring ? (
+                        <Loader2 size={13} className="animate-spin" />
+                      ) : (
+                        <RotateCcw size={13} />
+                      )}
+                      <span>Restore Selected</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setBulkDeleteConfirmMode('selected')}
+                      disabled={isBusy}
+                      className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold bg-rose-600 hover:bg-rose-700 text-white transition-colors cursor-pointer disabled:opacity-50"
+                    >
+                      <Trash2 size={13} />
+                      <span>Permanently Delete Selected</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setSelectedIds(new Set())}
+                      disabled={isBusy}
+                      className="px-2.5 py-1.5 rounded-lg text-xs font-medium text-[#64748B] dark:text-[#94A3B8] hover:text-[#0F172A] dark:hover:text-[#F8FAFC] cursor-pointer"
+                    >
+                      Clear
+                    </button>
+                  </div>
+                </motion.div>
+              )}
+            </AnimatePresence>
           </div>
+        )}
+
+        {/* Retention Notice Banner */}
+        <div className="my-2 px-3.5 py-2.5 bg-amber-50/90 dark:bg-amber-500/10 border border-amber-200/90 dark:border-amber-500/25 rounded-xl flex items-center gap-2.5 text-amber-900 dark:text-amber-200 shrink-0 text-xs">
+          <Clock size={15} className="text-amber-600 dark:text-amber-400 shrink-0" />
+          <p className="leading-snug">
+            Deleted {pluralLower} are kept for 100 days before automatic purge. Restore items or permanently delete them below.
+          </p>
         </div>
 
         {/* Status Feedback */}
         {statusMessage && (
-          <div className="mb-3 px-3.5 py-2.5 bg-emerald-50 border border-emerald-200 rounded-xl text-xs font-bold text-emerald-800 flex items-center justify-between shrink-0">
-            <div className="flex items-center gap-2">
-              <CheckCircle size={15} className="text-emerald-600 shrink-0" />
-              <span>{statusMessage}</span>
+          <div className="mb-2 px-3.5 py-2 bg-emerald-50 dark:bg-emerald-500/10 border border-emerald-200 dark:border-emerald-500/30 rounded-xl text-xs font-semibold text-emerald-800 dark:text-emerald-300 flex items-center justify-between shrink-0">
+            <div className="flex items-center gap-2 min-w-0">
+              <CheckCircle size={15} className="text-emerald-600 dark:text-emerald-400 shrink-0" />
+              <span className="truncate">{statusMessage}</span>
             </div>
             <button
               type="button"
               onClick={() => setStatusMessage('')}
-              className="text-emerald-700 hover:text-emerald-950 p-1 cursor-pointer"
+              className="text-emerald-700 dark:text-emerald-300 hover:text-emerald-950 dark:hover:text-white p-1 cursor-pointer shrink-0"
+              aria-label="Dismiss notice"
             >
               <X size={13} />
             </button>
           </div>
         )}
 
-        {/* Bulk Action Controls */}
-        {items.length > 0 && (
-          <div className="mb-2 pb-2.5 border-b border-zinc-100 flex items-center justify-between gap-2 shrink-0">
-            <span className="text-xs font-bold text-zinc-600">
-              {items.length} deleted {isPages ? (items.length === 1 ? 'page' : 'pages') : (items.length === 1 ? 'event' : 'events')} in trash
-            </span>
-            <div className="flex items-center gap-2">
-              <button
-                type="button"
-                onClick={handleRestoreAll}
-                disabled={isDeletingFromFirestore}
-                className="px-3 py-1.5 text-xs font-bold rounded-xl bg-zinc-100 hover:bg-zinc-200 text-zinc-800 transition-colors flex items-center gap-1.5 cursor-pointer"
-              >
-                <RotateCcw size={13} className="text-emerald-600" />
-                <span>Restore All</span>
-              </button>
-              <button
-                type="button"
-                onClick={() => setShowBulkDeleteConfirm(true)}
-                disabled={isDeletingFromFirestore}
-                className="px-3 py-1.5 text-xs font-bold rounded-xl bg-rose-50 hover:bg-rose-100 text-rose-700 transition-colors flex items-center gap-1.5 cursor-pointer"
-              >
-                <Trash2 size={13} />
-                <span>Empty Trash</span>
-              </button>
-            </div>
-          </div>
-        )}
-
         {/* Items List */}
-        <div className="flex-1 overflow-y-auto py-2 space-y-3 min-h-[160px]">
+        <div className="flex-1 overflow-y-auto py-2 space-y-2.5 min-h-[180px] pr-0.5">
           {items.length === 0 ? (
             <div className="py-14 px-4 text-center">
-              <div className="w-12 h-12 mx-auto rounded-2xl bg-zinc-100 flex items-center justify-center text-zinc-400 mb-3 border border-zinc-200">
+              <div className="w-12 h-12 mx-auto rounded-2xl bg-slate-100 dark:bg-[#1E293B] flex items-center justify-center text-[#64748B] dark:text-[#94A3B8] mb-3 border border-slate-200 dark:border-[#334155]">
                 <Trash2 size={22} />
               </div>
-              <h4 className="text-sm font-bold text-zinc-800">Trash is empty</h4>
-              <p className="text-xs text-zinc-500 mt-1 max-w-sm mx-auto leading-relaxed">
-                No deleted {isPages ? 'pages' : 'events'} in trash. When you delete {isPages ? 'pages' : 'events'} from
-                your dashboard, they will appear here with a 100-day schedule.
+              <h4 className="text-sm font-bold text-[#0F172A] dark:text-[#F8FAFC]">
+                No deleted {pluralLower}
+              </h4>
+              <p className="text-xs text-[#64748B] dark:text-[#94A3B8] mt-1 max-w-sm mx-auto leading-relaxed">
+                Deleted {pluralLower} will appear here so you can restore or permanently remove them.
               </p>
             </div>
+          ) : filteredItems.length === 0 ? (
+            <div className="py-14 px-4 text-center">
+              <div className="w-12 h-12 mx-auto rounded-2xl bg-slate-100 dark:bg-[#1E293B] flex items-center justify-center text-[#64748B] dark:text-[#94A3B8] mb-3 border border-slate-200 dark:border-[#334155]">
+                <Search size={20} />
+              </div>
+              <h4 className="text-sm font-bold text-[#0F172A] dark:text-[#F8FAFC]">
+                No matching deleted {pluralLower}
+              </h4>
+              <p className="text-xs text-[#64748B] dark:text-[#94A3B8] mt-1 max-w-sm mx-auto mb-3">
+                No deleted {pluralLower} matched &ldquo;{searchQuery}&rdquo;.
+              </p>
+              <button
+                type="button"
+                onClick={() => setSearchQuery('')}
+                className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-xl text-xs font-semibold bg-slate-100 dark:bg-[#1E293B] hover:bg-slate-200 dark:hover:bg-[#334155] text-[#0F172A] dark:text-[#F8FAFC] border border-slate-200 dark:border-[#334155] cursor-pointer"
+              >
+                <X size={13} />
+                <span>Clear Search</span>
+              </button>
+            </div>
           ) : (
-            items.map((item) => {
+            filteredItems.map((item) => {
               const daysRemaining = calculateDaysRemaining(item.deletedAt, 100);
               const isProcessing = processingId === item.id;
+              const isSelected = selectedIds.has(item.id);
+              const ownerLabel =
+                item.creatorDisplayName ||
+                item.ownerName ||
+                (item.creatorUsername ? `@${String(item.creatorUsername).replace(/^@/, '')}` : '');
+              const createdLabel = getCompactDateTime(item.createdAt) || 'Unknown';
+              const deletedLabel = getCompactDateTime(item.deletedAt) || 'Recently';
+              const eventLoc = item.eventLocation || item.location || '';
 
               return (
                 <div
                   key={item.id}
-                  className="p-4 bg-zinc-50/80 border border-zinc-200/90 rounded-2xl flex flex-col sm:flex-row sm:items-center justify-between gap-3.5 hover:border-zinc-300 transition-colors shadow-2xs"
+                  className={`p-3.5 sm:p-4 rounded-2xl border flex flex-col md:flex-row md:items-center justify-between gap-3.5 transition-colors ${
+                    isSelected
+                      ? 'bg-[#EFF6FF]/70 dark:bg-[#1E3A8A]/25 border-[#93C5FD] dark:border-[#3B82F6]/60'
+                      : 'bg-slate-50/80 dark:bg-[#1E293B]/60 border-slate-200 dark:border-[#334155] hover:border-slate-300 dark:hover:border-[#475569]'
+                  }`}
                 >
-                  <div className="flex items-start gap-3.5 min-w-0">
-                    <img
-                      src={
-                        item.coverPhoto ||
-                        'https://images.unsplash.com/photo-1618005182384-a83a8bd57fbe?w=800&auto=format&fit=crop&q=60'
-                      }
-                      alt={item.title}
-                      className="w-14 h-14 rounded-xl object-cover border border-zinc-200 shrink-0"
-                    />
-                    <div className="min-w-0 space-y-1">
-                      <h4 className="text-xs sm:text-sm font-bold text-zinc-900 truncate">
-                        {item.title || 'Untitled'}
-                      </h4>
-                      <p className="text-[11px] text-zinc-500 line-clamp-1">
-                        {item.description || (isPages ? 'Custom Page' : 'Scheduled Event')}
-                      </p>
+                  <div className="flex items-start gap-3 min-w-0 flex-1">
+                    {/* Selection Checkbox */}
+                    <button
+                      type="button"
+                      onClick={() => toggleSelectItem(item.id)}
+                      disabled={isBusy}
+                      aria-label={`Select ${item.title || singularLabel}`}
+                      className={`mt-1 w-5 h-5 rounded-md border flex items-center justify-center shrink-0 transition-colors cursor-pointer ${
+                        isSelected
+                          ? 'bg-[#2563EB] border-[#2563EB] text-white'
+                          : 'bg-white dark:bg-[#0F172A] border-slate-300 dark:border-[#475569] text-transparent hover:border-[#2563EB]'
+                      }`}
+                    >
+                      <Check size={12} className="stroke-[3]" />
+                    </button>
 
-                      {/* 100-Day Countdown Badge & Metadata */}
-                      <div className="flex items-center gap-2 flex-wrap pt-0.5">
-                        <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[10px] font-bold bg-amber-100 text-amber-900 border border-amber-200/80">
-                          <Clock size={11} className="text-amber-700" />
-                          <span>{daysRemaining} days remaining</span>
-                        </span>
-                        <span className="text-[10px] text-zinc-400">
-                          &bull; Deleted: {item.deletedAt ? new Date(item.deletedAt).toLocaleDateString() : 'Recently'}
-                        </span>
-                        {!isPages && item.startDate && (
-                          <span className="text-[10px] text-zinc-500 font-medium">
-                            &bull; Event: {item.startDate} ({item.startTime})
+                    {/* Thumbnail */}
+                    {item.coverPhoto ? (
+                      <img
+                        src={item.coverPhoto}
+                        alt={item.title || singularLabel}
+                        className="w-14 h-14 rounded-xl object-cover border border-slate-200 dark:border-[#334155] shrink-0"
+                      />
+                    ) : (
+                      <div className="w-14 h-14 rounded-xl bg-slate-200 dark:bg-[#0F172A] border border-slate-200 dark:border-[#334155] flex items-center justify-center text-[#64748B] dark:text-[#94A3B8] shrink-0">
+                        {isPages ? <Layers size={20} /> : <Calendar size={20} />}
+                      </div>
+                    )}
+
+                    {/* Details */}
+                    <div className="min-w-0 space-y-1 flex-1">
+                      <h4 className="text-xs sm:text-sm font-bold text-[#0F172A] dark:text-[#F8FAFC] truncate">
+                        <HighlightText text={item.title || 'Untitled'} query={searchQuery} />
+                      </h4>
+
+                      <div className="flex items-center gap-x-3 gap-y-1 flex-wrap text-[11px] text-[#475569] dark:text-[#CBD5E1]">
+                        {isPages && ownerLabel && (
+                          <span className="inline-flex items-center gap-1 font-medium">
+                            <User size={11} className="text-[#64748B] dark:text-[#94A3B8] shrink-0" />
+                            <span>Owner: {ownerLabel}</span>
                           </span>
                         )}
+                        {!isPages && item.startDate && (
+                          <span className="inline-flex items-center gap-1 font-medium">
+                            <Calendar size={11} className="text-[#2563EB] dark:text-[#60A5FA] shrink-0" />
+                            <span>
+                              Event: {item.startDate}
+                              {item.startTime ? ` (${item.startTime})` : ''}
+                            </span>
+                          </span>
+                        )}
+                        {!isPages && eventLoc && (
+                          <span className="inline-flex items-center gap-1 font-medium truncate max-w-[220px]">
+                            <MapPin size={11} className="text-rose-500 shrink-0" />
+                            <span className="truncate">{eventLoc}</span>
+                          </span>
+                        )}
+                      </div>
+
+                      <div className="flex items-center gap-x-2.5 gap-y-1 flex-wrap pt-0.5 text-[10px]">
+                        <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md font-semibold bg-amber-100 dark:bg-amber-500/20 text-amber-900 dark:text-amber-300 border border-amber-200/80 dark:border-amber-500/30">
+                          <Clock size={10} />
+                          <span>{daysRemaining}d left</span>
+                        </span>
+                        <span className="text-[#64748B] dark:text-[#94A3B8]">
+                          Created: {createdLabel}
+                        </span>
+                        <span className="text-[#64748B] dark:text-[#94A3B8]">
+                          &bull; Deleted: {deletedLabel}
+                        </span>
                       </div>
                     </div>
                   </div>
 
-                  <div className="flex items-center gap-2 shrink-0 self-end sm:self-center">
+                  {/* Per-item Actions */}
+                  <div className="flex items-center gap-2 shrink-0 self-end md:self-center">
                     <button
                       type="button"
                       onClick={() => handleRestoreClick(item)}
-                      disabled={isProcessing || isDeletingFromFirestore}
-                      className="px-3.5 py-2 text-xs font-bold rounded-xl bg-white border border-zinc-200 hover:bg-zinc-100 text-zinc-800 transition-colors flex items-center gap-1.5 cursor-pointer shadow-2xs active:scale-98 disabled:opacity-50"
+                      disabled={isBusy}
+                      className="px-3 py-1.5 text-xs font-semibold rounded-xl bg-white dark:bg-[#0F172A] border border-slate-200 dark:border-[#334155] hover:bg-slate-100 dark:hover:bg-[#334155] text-[#0F172A] dark:text-[#F8FAFC] transition-colors flex items-center gap-1.5 cursor-pointer shadow-2xs disabled:opacity-50"
                     >
                       {isProcessing ? (
-                        <Loader2 size={13} className="animate-spin text-zinc-600" />
+                        <Loader2 size={13} className="animate-spin text-[#2563EB]" />
                       ) : (
-                        <RotateCcw size={13} className="text-emerald-600" />
+                        <RotateCcw size={13} className="text-emerald-600 dark:text-emerald-400" />
                       )}
                       <span>Restore</span>
                     </button>
                     <button
                       type="button"
                       onClick={() => setItemToDeleteConfirm(item)}
-                      disabled={isProcessing || isDeletingFromFirestore}
-                      className="px-3.5 py-2 text-xs font-bold rounded-xl bg-rose-50 hover:bg-rose-100 text-rose-700 border border-rose-200/60 transition-colors flex items-center gap-1.5 cursor-pointer active:scale-98 disabled:opacity-50"
+                      disabled={isBusy}
+                      className="px-3 py-1.5 text-xs font-semibold rounded-xl bg-rose-50 dark:bg-rose-950/30 hover:bg-rose-100 dark:hover:bg-rose-950/50 text-rose-700 dark:text-rose-300 border border-rose-200 dark:border-rose-900/50 transition-colors flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
                     >
                       <Trash2 size={13} />
-                      <span>Delete Permanently</span>
+                      <span>Permanently Delete</span>
                     </button>
                   </div>
                 </div>
@@ -3688,14 +3230,15 @@ function DeletedItemsModal({
         </div>
 
         {/* Footer */}
-        <div className="p-4 border-t border-zinc-200/80 bg-zinc-50/60 flex items-center justify-between shrink-0 rounded-b-3xl">
-          <div className="text-[11px] text-zinc-500 font-medium">
+        <div className="pt-3.5 mt-2 border-t border-slate-200 dark:border-[#1E293B] flex items-center justify-between shrink-0">
+          <div className="text-[11px] text-[#64748B] dark:text-[#94A3B8] font-medium">
             Permanent deletes are irreversible
           </div>
           <button
             type="button"
-            onClick={onClose}
-            className="px-4 py-2 text-xs font-bold text-zinc-700 bg-zinc-200 hover:bg-zinc-300 rounded-xl transition-colors cursor-pointer"
+            onClick={() => !isBusy && onClose()}
+            disabled={isBusy}
+            className="px-4 py-2 text-xs font-semibold text-[#0F172A] dark:text-[#F8FAFC] bg-slate-100 dark:bg-[#1E293B] hover:bg-slate-200 dark:hover:bg-[#334155] border border-slate-200 dark:border-[#334155] rounded-xl transition-colors cursor-pointer"
           >
             Close
           </button>
@@ -3707,46 +3250,47 @@ function DeletedItemsModal({
             id="single-delete-confirm-popup"
             role="dialog"
             aria-modal="true"
-            className="fixed inset-0 z-60 bg-black/60 backdrop-blur-xs flex items-center justify-center p-4 animate-in fade-in duration-150"
+            className="fixed inset-0 z-60 bg-slate-950/70 backdrop-blur-xs flex items-center justify-center p-4 animate-in fade-in duration-150"
           >
-            <div className="w-full max-w-md bg-white border border-zinc-200 rounded-3xl shadow-2xl p-6 relative flex flex-col gap-4 animate-in zoom-in-95 duration-150">
+            <div className="w-full max-w-md bg-white dark:bg-[#0F172A] border border-slate-200 dark:border-[#334155] rounded-2xl shadow-2xl p-6 relative flex flex-col gap-4 animate-in zoom-in-95 duration-150">
               <div className="flex items-start gap-3.5">
-                <div className="w-12 h-12 rounded-2xl bg-rose-100 border border-rose-200 text-rose-600 flex items-center justify-center shrink-0">
-                  <AlertTriangle size={24} className="text-rose-600" />
+                <div className="w-11 h-11 rounded-2xl bg-rose-100 dark:bg-rose-950/50 border border-rose-200 dark:border-rose-900/60 text-rose-600 dark:text-rose-400 flex items-center justify-center shrink-0">
+                  <AlertTriangle size={22} />
                 </div>
                 <div className="min-w-0 flex-1">
-                  <span className="px-2 py-0.5 rounded-md text-[10px] font-bold uppercase tracking-wider bg-rose-100 text-rose-800">
+                  <span className="px-2 py-0.5 rounded-md text-[10px] font-bold uppercase tracking-wider bg-rose-100 dark:bg-rose-950/50 text-rose-800 dark:text-rose-300">
                     Permanent Deletion
                   </span>
-                  <h3 className="text-base sm:text-lg font-bold text-zinc-900 leading-snug mt-1">
-                    Delete {isPages ? 'Page' : 'Event'} Permanently from Firestore?
+                  <h3 className="text-base font-bold text-[#0F172A] dark:text-[#F8FAFC] leading-snug mt-1">
+                    Permanently Delete {singularLabel}?
                   </h3>
                 </div>
                 <button
                   type="button"
                   onClick={() => !isDeletingFromFirestore && setItemToDeleteConfirm(null)}
                   disabled={isDeletingFromFirestore}
-                  className="p-1.5 text-zinc-400 hover:text-zinc-700 hover:bg-zinc-100 rounded-xl transition-colors cursor-pointer"
+                  className="p-1.5 text-[#64748B] dark:text-[#94A3B8] hover:text-[#0F172A] dark:hover:text-[#F8FAFC] hover:bg-slate-100 dark:hover:bg-[#1E293B] rounded-xl transition-colors cursor-pointer"
+                  aria-label="Close confirmation"
                 >
                   <X size={18} />
                 </button>
               </div>
 
-              <div className="p-3.5 bg-rose-50/80 border border-rose-200/80 rounded-2xl text-xs text-rose-900 space-y-1">
-                <p className="font-bold text-rose-900">
-                  "{itemToDeleteConfirm.title || (isPages ? 'Page' : 'Event')}"
+              <div className="p-3.5 bg-rose-50/80 dark:bg-rose-950/30 border border-rose-200/80 dark:border-rose-900/50 rounded-xl text-xs text-rose-900 dark:text-rose-200 space-y-1">
+                <p className="font-bold">
+                  &ldquo;{itemToDeleteConfirm.title || singularLabel}&rdquo;
                 </p>
-                <p className="text-[11px] text-rose-700 leading-relaxed">
-                  This {isPages ? 'page' : 'event'} will be permanently erased from Cloud Firestore and cannot be recovered or restored.
+                <p className="text-[11px] text-rose-700 dark:text-rose-300 leading-relaxed">
+                  This {singularLabel.toLowerCase()} will be permanently deleted and cannot be recovered.
                 </p>
               </div>
 
-              <div className="flex items-center justify-end gap-2.5 pt-2">
+              <div className="flex items-center justify-end gap-2.5 pt-1">
                 <button
                   type="button"
                   onClick={() => setItemToDeleteConfirm(null)}
                   disabled={isDeletingFromFirestore}
-                  className="px-4 py-2.5 text-xs font-semibold text-zinc-700 hover:text-zinc-900 bg-zinc-100 hover:bg-zinc-200 rounded-xl transition-colors cursor-pointer"
+                  className="px-4 py-2 text-xs font-semibold text-[#334155] dark:text-[#E2E8F0] bg-slate-100 dark:bg-[#1E293B] hover:bg-slate-200 dark:hover:bg-[#334155] rounded-xl transition-colors cursor-pointer"
                 >
                   Cancel
                 </button>
@@ -3754,17 +3298,17 @@ function DeletedItemsModal({
                   type="button"
                   onClick={() => executeDeletePermanent(itemToDeleteConfirm)}
                   disabled={isDeletingFromFirestore}
-                  className="px-4 py-2.5 text-xs font-bold text-white bg-rose-600 hover:bg-rose-700 active:bg-rose-800 rounded-xl transition-all shadow-xs cursor-pointer flex items-center justify-center gap-2"
+                  className="px-4 py-2 text-xs font-bold text-white bg-rose-600 hover:bg-rose-700 active:bg-rose-800 rounded-xl transition-all shadow-xs cursor-pointer flex items-center justify-center gap-2"
                 >
                   {isDeletingFromFirestore ? (
                     <>
                       <Loader2 size={14} className="animate-spin" />
-                      <span>Deleting from Firestore...</span>
+                      <span>Deleting...</span>
                     </>
                   ) : (
                     <>
                       <Trash2 size={14} />
-                      <span>Delete from Firestore</span>
+                      <span>Permanently Delete</span>
                     </>
                   )}
                 </button>
@@ -3773,53 +3317,56 @@ function DeletedItemsModal({
           </div>
         )}
 
-        {/* Bulk Delete All Confirmation Modal */}
-        {showBulkDeleteConfirm && (
+        {/* Bulk Delete Selected / Empty Trash Confirmation Modal */}
+        {bulkDeleteConfirmMode && (
           <div
             id="bulk-delete-confirm-popup"
             role="dialog"
             aria-modal="true"
-            className="fixed inset-0 z-60 bg-black/60 backdrop-blur-xs flex items-center justify-center p-4 animate-in fade-in duration-150"
+            className="fixed inset-0 z-60 bg-slate-950/70 backdrop-blur-xs flex items-center justify-center p-4 animate-in fade-in duration-150"
           >
-            <div className="w-full max-w-md bg-white border border-zinc-200 rounded-3xl shadow-2xl p-6 relative flex flex-col gap-4 animate-in zoom-in-95 duration-150">
+            <div className="w-full max-w-md bg-white dark:bg-[#0F172A] border border-slate-200 dark:border-[#334155] rounded-2xl shadow-2xl p-6 relative flex flex-col gap-4 animate-in zoom-in-95 duration-150">
               <div className="flex items-start gap-3.5">
-                <div className="w-12 h-12 rounded-2xl bg-rose-100 border border-rose-200 text-rose-600 flex items-center justify-center shrink-0">
-                  <AlertTriangle size={24} className="text-rose-600" />
+                <div className="w-11 h-11 rounded-2xl bg-rose-100 dark:bg-rose-950/50 border border-rose-200 dark:border-rose-900/60 text-rose-600 dark:text-rose-400 flex items-center justify-center shrink-0">
+                  <AlertTriangle size={22} />
                 </div>
                 <div className="min-w-0 flex-1">
-                  <span className="px-2 py-0.5 rounded-md text-[10px] font-bold uppercase tracking-wider bg-rose-100 text-rose-800">
-                    Empty Trash
+                  <span className="px-2 py-0.5 rounded-md text-[10px] font-bold uppercase tracking-wider bg-rose-100 dark:bg-rose-950/50 text-rose-800 dark:text-rose-300">
+                    {bulkDeleteConfirmMode === 'selected' ? 'Delete Selected' : 'Empty Trash'}
                   </span>
-                  <h3 className="text-base sm:text-lg font-bold text-zinc-900 leading-snug mt-1">
-                    Delete all {items.length} {isPages ? 'pages' : 'events'} from Firestore?
+                  <h3 className="text-base font-bold text-[#0F172A] dark:text-[#F8FAFC] leading-snug mt-1">
+                    Permanently delete {bulkTargetItems.length}{' '}
+                    {bulkTargetItems.length === 1 ? singularLabel.toLowerCase() : pluralLower}?
                   </h3>
                 </div>
                 <button
                   type="button"
-                  onClick={() => !isDeletingFromFirestore && setShowBulkDeleteConfirm(false)}
+                  onClick={() => !isDeletingFromFirestore && setBulkDeleteConfirmMode(null)}
                   disabled={isDeletingFromFirestore}
-                  className="p-1.5 text-zinc-400 hover:text-zinc-700 hover:bg-zinc-100 rounded-xl transition-colors cursor-pointer"
+                  className="p-1.5 text-[#64748B] dark:text-[#94A3B8] hover:text-[#0F172A] dark:hover:text-[#F8FAFC] hover:bg-slate-100 dark:hover:bg-[#1E293B] rounded-xl transition-colors cursor-pointer"
+                  aria-label="Close confirmation"
                 >
                   <X size={18} />
                 </button>
               </div>
 
-              <div className="p-3.5 bg-rose-50/80 border border-rose-200/80 rounded-2xl text-xs text-rose-900 space-y-1">
-                <p className="font-bold flex items-center gap-1.5 text-rose-800">
-                  <AlertCircle size={14} className="shrink-0 text-rose-600" />
+              <div className="p-3.5 bg-rose-50/80 dark:bg-rose-950/30 border border-rose-200/80 dark:border-rose-900/50 rounded-xl text-xs text-rose-900 dark:text-rose-200 space-y-1">
+                <p className="font-bold flex items-center gap-1.5">
+                  <AlertCircle size={14} className="shrink-0 text-rose-600 dark:text-rose-400" />
                   <span>Permanent bulk deletion</span>
                 </p>
-                <p className="text-[11px] text-rose-700 leading-relaxed">
-                  All {items.length} {isPages ? 'pages' : 'events'} will be permanently erased from Cloud Firestore and cannot be recovered.
+                <p className="text-[11px] text-rose-700 dark:text-rose-300 leading-relaxed">
+                  {bulkTargetItems.length === 1 ? 'This' : `All ${bulkTargetItems.length}`}{' '}
+                  {bulkTargetItems.length === 1 ? singularLabel.toLowerCase() : pluralLower} will be permanently erased and cannot be recovered.
                 </p>
               </div>
 
-              <div className="flex items-center justify-end gap-2.5 pt-2">
+              <div className="flex items-center justify-end gap-2.5 pt-1">
                 <button
                   type="button"
-                  onClick={() => setShowBulkDeleteConfirm(false)}
+                  onClick={() => setBulkDeleteConfirmMode(null)}
                   disabled={isDeletingFromFirestore}
-                  className="px-4 py-2.5 text-xs font-semibold text-zinc-700 hover:text-zinc-900 bg-zinc-100 hover:bg-zinc-200 rounded-xl transition-colors cursor-pointer"
+                  className="px-4 py-2 text-xs font-semibold text-[#334155] dark:text-[#E2E8F0] bg-slate-100 dark:bg-[#1E293B] hover:bg-slate-200 dark:hover:bg-[#334155] rounded-xl transition-colors cursor-pointer"
                 >
                   Cancel
                 </button>
@@ -3827,17 +3374,19 @@ function DeletedItemsModal({
                   type="button"
                   onClick={executeBulkDeletePermanent}
                   disabled={isDeletingFromFirestore}
-                  className="px-4 py-2.5 text-xs font-bold text-white bg-rose-600 hover:bg-rose-700 active:bg-rose-800 rounded-xl transition-all shadow-xs cursor-pointer flex items-center justify-center gap-2"
+                  className="px-4 py-2 text-xs font-bold text-white bg-rose-600 hover:bg-rose-700 active:bg-rose-800 rounded-xl transition-all shadow-xs cursor-pointer flex items-center justify-center gap-2"
                 >
                   {isDeletingFromFirestore ? (
                     <>
                       <Loader2 size={14} className="animate-spin" />
-                      <span>Deleting from Firestore...</span>
+                      <span>Deleting...</span>
                     </>
                   ) : (
                     <>
                       <Trash2 size={14} />
-                      <span>Empty Trash from Firestore</span>
+                      <span>
+                        {bulkDeleteConfirmMode === 'selected' ? 'Permanently Delete Selected' : 'Empty Trash'}
+                      </span>
                     </>
                   )}
                 </button>

@@ -36,17 +36,26 @@ import {
 } from 'lucide-react';
 import { SubTab, UserProfile, CollaboratorItem } from '../types';
 import { getEmbedUrl } from '../utils/videoHelper';
-import { getRelativeTime } from '../utils/dateHelper';
+import { getPublishedAndEditedDateTime } from '../utils/dateHelper';
 import { getTagStyle } from '../utils/tagHelper';
 import { getCategoryThumbnailSvg } from './TopContentBreakdownWidget';
 import {
   PhotoItem,
   OtherPhotosSlideshowPlayer,
-  EmbeddedFirestoreAlbumSlideshow
+  EmbeddedFirestoreAlbumSlideshow,
+  SLIDESHOW_EMBED_SPLIT_REGEX,
+  parseSlideshowEmbedTag
 } from './SlideshowPlayer';
 import LikeReactShareBar from './LikeReactShareBar';
 import CommentsSection, { getCollectionNameFromTab } from './CommentsSection';
-import { doc, setDoc, getDoc, collection, getDocs, query } from 'firebase/firestore';
+import ContentTagsSection from './ContentTagsSection';
+import VideoWatchView from './VideoWatchView';
+import ShortsWatchView from './ShortsWatchView';
+import ShowbizNewsView from './ShowbizNewsView';
+import PollViewer from './PollViewer';
+import QuizViewer from './QuizViewer';
+import ProductViewer from './ProductViewer';
+import { doc, setDoc, getDoc, collection, getDocs, query, onSnapshot } from 'firebase/firestore';
 import { db, auth } from '../firebase';
 import { handleFirestoreError, OperationType } from '../utils/firestoreHelper';
 import { logActivity } from '../utils/activityLogger';
@@ -58,6 +67,8 @@ interface ItemDetailModalProps {
   onClose: () => void;
   onEdit?: (item: any) => void;
   onDelete?: (id: string) => void;
+  onSelectTag?: (tag: string) => void;
+  onNavigateToTagsPage?: (tag?: string) => void;
   currentUser?: any;
   currentUserProfile?: UserProfile | null;
 }
@@ -89,6 +100,8 @@ export default function ItemDetailModal({
   onClose,
   onEdit,
   onDelete,
+  onSelectTag,
+  onNavigateToTagsPage,
   currentUser,
   currentUserProfile
 }: ItemDetailModalProps) {
@@ -97,6 +110,34 @@ export default function ItemDetailModal({
     setItem(propItem);
   }, [propItem]);
 
+  useEffect(() => {
+    const itemId = propItem?.id;
+    const ownerUid =
+      propItem?._ownerUid ||
+      propItem?.ownerUid ||
+      propItem?.userId ||
+      propItem?.ownerId ||
+      currentUser?.uid ||
+      auth.currentUser?.uid;
+    if (!itemId || !ownerUid || propItem?.isLocalOnly) return;
+    const colName = getCollectionNameFromTab(subTab);
+    const unsub = onSnapshot(
+      doc(db, 'users', ownerUid, colName, itemId),
+      (snap) => {
+        if (snap.exists()) {
+          setItem({ id: snap.id, ...snap.data() });
+        }
+      },
+      () => {}
+    );
+    return () => unsub();
+  }, [propItem?.id, propItem?._ownerUid, propItem?.ownerUid, propItem?.userId, propItem?.ownerId, propItem?.isLocalOnly, subTab, currentUser?.uid]);
+
+  const { publishedText, editedText } = useMemo(
+    () => getPublishedAndEditedDateTime(item),
+    [item]
+  );
+
   const handleSelectRelatedItem = (relItem: any) => {
     setItem(relItem);
     const scrollContainer = document.querySelector('.flex-1.w-full.overflow-y-auto');
@@ -104,10 +145,6 @@ export default function ItemDetailModal({
       scrollContainer.scrollTo({ top: 0, behavior: 'smooth' });
     }
   };
-  const [selectedPollOption, setSelectedPollOption] = useState<string | null>(null);
-  const [pollVoted, setPollVoted] = useState(false);
-  const [quizAnswers, setQuizAnswers] = useState<Record<number, number>>({});
-  const [quizSubmitted, setQuizSubmitted] = useState(false);
   const [showMoreMenu, setShowMoreMenu] = useState(false);
   const [photoViewMode, setPhotoViewMode] = useState<'scroll' | 'slideshow'>('scroll');
   const [authorName, setAuthorName] = useState<string>('Loading...');
@@ -394,73 +431,17 @@ export default function ItemDetailModal({
     fetchAuthor();
   }, [item._ownerUid, item.ownerUid, item.userId, item._ownerName, item.ownerName]);
 
-  // Sync poll vote from Firestore
-  useEffect(() => {
-    if (subTab === 'Polls' && item) {
-      const uid = auth.currentUser?.uid;
-      if (uid && item.votedUsers && item.votedUsers[uid]) {
-        setSelectedPollOption(item.votedUsers[uid]);
-        setPollVoted(true);
-      }
-    }
-  }, [item, subTab]);
-
-  const handleVotePoll = async (optId: string) => {
-    setSelectedPollOption(optId);
-    setPollVoted(true);
-
-    if (!item?.id) return;
-    const uid = auth.currentUser?.uid || 'anonymous';
-    const ownerUid = item._ownerUid || item.ownerUid || item.userId || item.ownerId || uid;
-    const path = `users/${ownerUid}/polls/${item.id}`;
-
-    try {
-      const updatedVotedUsers = { ...(item.votedUsers || {}), [uid]: optId };
-      
-      const updatedOptions = (item.poll?.options || []).map((option: any) => {
-        const votesCount = Object.values(updatedVotedUsers).filter((v) => v === option.id).length;
-        return {
-          ...option,
-          votes: votesCount
-        };
-      });
-
-      await setDoc(doc(db, 'users', ownerUid, 'polls', item.id), {
-        poll: {
-          ...item.poll,
-          options: updatedOptions
-        },
-        votedUsers: updatedVotedUsers
-      }, { merge: true });
-    } catch (err) {
-      handleFirestoreError(err, OperationType.UPDATE, path);
-    }
-  };
-
-  const handleSubmitQuiz = async () => {
-    setQuizSubmitted(true);
-    const uid = auth.currentUser?.uid || 'anonymous';
-    const ownerUid = item._ownerUid || item.ownerUid || item.userId || item.ownerId || uid;
-    const path = `users/${ownerUid}/quiz/${item.id}`;
-    try {
-      const currentCount = typeof item.answersCount === 'number' ? item.answersCount : 0;
-      await setDoc(doc(db, 'users', ownerUid, 'quiz', item.id), {
-        answersCount: currentCount + 1
-      }, { merge: true });
-    } catch (err) {
-      handleFirestoreError(err, OperationType.UPDATE, path);
-    }
-  };
-
   // Other photos list specifically for the Other Photo Gallery / Slideshow
   const otherPhotosList = useMemo(() => {
     const list: Array<{ id: string; photo: string; title?: string; description?: string }> = [];
     if (Array.isArray(item.otherPhoto)) {
       item.otherPhoto.forEach((p: any, idx: number) => {
         const isObj = typeof p === 'object' && p !== null;
+        const photoUrl = isObj ? String(p.photo || p.url || '').trim() : String(p || '').trim();
+        if (!photoUrl) return;
         list.push({
           id: isObj && p.id ? p.id : `other-${idx}`,
-          photo: isObj ? p.photo : p,
+          photo: photoUrl,
           title: isObj ? p.title : `Photo ${idx + 1}`,
           description: isObj ? p.description : ''
         });
@@ -468,6 +449,82 @@ export default function ItemDetailModal({
     }
     return list;
   }, [item.otherPhoto]);
+
+  const [resolvedSelectedPhotos, setResolvedSelectedPhotos] = useState<Array<{
+    id: string;
+    docId?: string;
+    collectionName?: string;
+    url: string;
+    title?: string;
+    source?: string;
+  }>>([]);
+
+  useEffect(() => {
+    const raw = Array.isArray(item.selectedOtherPhotos) ? item.selectedOtherPhotos : [];
+    setResolvedSelectedPhotos(raw);
+    const ownerUid = item._ownerUid || item.ownerUid || item.userId || currentUser?.uid || auth.currentUser?.uid;
+    if (!ownerUid || raw.length === 0 || !raw.some((p: any) => !p.url && p.docId)) return;
+
+    let active = true;
+    Promise.all(
+      raw.map(async (p: any) => {
+        if (p.url || !p.docId) return p;
+        const colName = p.collectionName || 'photos';
+        try {
+          const snap = await getDoc(doc(db, 'users', ownerUid, colName, p.docId));
+          if (!snap.exists()) return p;
+          const data = snap.data() as any;
+          let resolvedUrl = '';
+          if (colName === 'ai_images') {
+            resolvedUrl = data.url || data.imageUrl || '';
+          } else if (colName === 'embedHubPhotos') {
+            resolvedUrl = data.otherPhotoUrl || data.url || data.photo || '';
+          } else {
+            if (typeof p.id === 'string' && p.id.includes('_other_') && Array.isArray(data.otherPhoto)) {
+              const suffix = p.id.split('_other_')[1];
+              const found = data.otherPhoto.find((op: any, idx: number) => String(op?.id ?? idx) === suffix);
+              resolvedUrl = typeof found === 'object' && found !== null ? found.photo || found.url || '' : found || '';
+            }
+            if (!resolvedUrl) {
+              resolvedUrl = data.coverPhoto || data.photo || data.photoUrl || '';
+            }
+          }
+          return { ...p, url: resolvedUrl || p.url || '' };
+        } catch {
+          return p;
+        }
+      })
+    ).then((hydrated) => {
+      if (active) setResolvedSelectedPhotos(hydrated);
+    });
+
+    return () => {
+      active = false;
+    };
+  }, [item.selectedOtherPhotos, item._ownerUid, item.ownerUid, item.userId, currentUser?.uid]);
+
+  const slideshowFallbackPhotos = useMemo(() => {
+    const merged: Array<{ id: string; photo: string; title?: string; description?: string }> = [];
+    const seen = new Set<string>();
+    resolvedSelectedPhotos.forEach((p: any, idx: number) => {
+      const url = typeof p?.url === 'string' ? p.url.trim() : '';
+      if (!url || seen.has(url)) return;
+      seen.add(url);
+      merged.push({
+        id: p.id || `selected-${idx}`,
+        photo: url,
+        title: p.title || `Photo ${idx + 1}`,
+        description: p.description || ''
+      });
+    });
+    otherPhotosList.forEach((p) => {
+      const url = typeof p.photo === 'string' ? p.photo.trim() : '';
+      if (!url || seen.has(url)) return;
+      seen.add(url);
+      merged.push(p);
+    });
+    return merged;
+  }, [resolvedSelectedPhotos, otherPhotosList]);
 
   useEffect(() => {
     const handleOutside = (e: MouseEvent) => {
@@ -482,7 +539,9 @@ export default function ItemDetailModal({
   const renderDocumentHtml = (docText: string) => {
     if (!docText) return null;
 
-    const parts = docText.split(/(\[embed:slideshow-photos(?:\s+id="[^"]*")?(?:\s+title="[^"]*")?\]|\[embed:slideshow-photos:[^\]]+\]|\[slideshow-photos\])/gi);
+    const parts = docText.split(SLIDESHOW_EMBED_SPLIT_REGEX);
+    const itemOwnerUid =
+      item?._ownerUid || item?.ownerUid || item?.userId || item?.ownerId || currentUser?.uid || null;
 
     return (
       <div className="space-y-3">
@@ -492,18 +551,24 @@ export default function ItemDetailModal({
             part.startsWith('[slideshow-photos]');
 
           if (isSlideshow) {
-            // Extract album id and title if present
-            const idMatch = part.match(/id="([^"]+)"/) || part.match(/\[embed:slideshow-photos:([^\]]+)\]/);
-            const titleMatch = part.match(/title="([^"]+)"/);
-            const albumId = idMatch ? idMatch[1] : null;
-            const albumTitle = titleMatch ? titleMatch[1] : null;
+            const parsed = parseSlideshowEmbedTag(part);
 
             return (
               <EmbeddedFirestoreAlbumSlideshow
                 key={idx}
-                albumId={albumId}
-                albumTitle={albumTitle}
-                fallbackPhotos={otherPhotosList}
+                albumId={parsed.albumId}
+                albumIds={parsed.albumIds}
+                albumTitle={parsed.albumTitle}
+                photoIds={parsed.photoIds}
+                scope={parsed.scope}
+                ownerUid={itemOwnerUid}
+                autoplay={parsed.autoplay}
+                transition={parsed.transition}
+                durationSeconds={parsed.durationSeconds}
+                showArrows={parsed.showArrows}
+                showDots={parsed.showDots}
+                showCaption={parsed.showCaption}
+                fallbackPhotos={slideshowFallbackPhotos}
               />
             );
           }
@@ -639,8 +704,81 @@ export default function ItemDetailModal({
       </div>
 
       {/* Scrollable Body - Full Section */}
-      <div className="flex-1 w-full overflow-y-auto min-h-0 bg-zinc-50/60 dark:bg-zinc-950">
+      <div className="flex-1 w-full overflow-y-auto min-h-0 bg-white dark:bg-[#0F172A]">
         <div className="max-w-6xl lg:max-w-7xl mx-auto p-4 sm:p-6 lg:p-8">
+          {subTab === 'Videos' ? (
+            <VideoWatchView
+              item={item}
+              subTab={subTab}
+              currentUser={currentUser}
+              currentUserProfile={currentUserProfile}
+              relatedFallbackItems={relatedItems}
+              onSelectVideo={(relItem) => handleSelectRelatedItem(relItem)}
+              onEdit={onEdit}
+              onDelete={onDelete ? () => onDelete(item.id) : undefined}
+            />
+          ) : subTab === 'Shorts' ? (
+            <ShortsWatchView
+              item={item}
+              subTab={subTab}
+              currentUser={currentUser}
+              currentUserProfile={currentUserProfile}
+              relatedFallbackItems={relatedItems}
+              onSelectShort={(relItem) => handleSelectRelatedItem(relItem)}
+              onEdit={onEdit}
+              onDelete={onDelete ? () => onDelete(item.id) : undefined}
+            />
+          ) : subTab === 'Showbiz News' ? (
+            <ShowbizNewsView
+              item={item}
+              subTab={subTab}
+              currentUser={currentUser}
+              currentUserProfile={currentUserProfile}
+              relatedFallbackItems={relatedItems}
+              onSelectArticle={(relItem) => handleSelectRelatedItem(relItem)}
+              onEdit={onEdit}
+              onDelete={onDelete ? () => onDelete(item.id) : undefined}
+            />
+          ) : subTab === 'Polls' ? (
+            <PollViewer
+              item={item}
+              subTab={subTab}
+              currentUser={currentUser}
+              currentUserProfile={currentUserProfile}
+              relatedFallbackItems={relatedItems}
+              onSelectPoll={(relItem) => handleSelectRelatedItem(relItem)}
+              onEdit={onEdit}
+              onDelete={onDelete ? () => onDelete(item.id) : undefined}
+            />
+          ) : subTab === 'Quizzes' || subTab === 'Quiz' ? (
+            <QuizViewer
+              item={item}
+              subTab={subTab}
+              currentUser={currentUser}
+              currentUserProfile={currentUserProfile}
+              relatedFallbackItems={relatedItems}
+              onSelectQuiz={(relItem) => handleSelectRelatedItem(relItem)}
+              onEdit={onEdit}
+              onDelete={onDelete ? () => onDelete(item.id) : undefined}
+            />
+          ) : (subTab as string) === 'Products' ? (
+            <ProductViewer
+              item={item}
+              subTab={subTab}
+              currentUser={currentUser}
+              currentUserProfile={currentUserProfile}
+              relatedFallbackItems={relatedItems}
+              onSelectProduct={(relItem) => handleSelectRelatedItem(relItem)}
+              onCheckout={(prod, qty) => {
+                setCheckoutQuantity(qty);
+                setCardError('');
+                setPaymentSuccess(false);
+                setShowCreditCardModal(true);
+              }}
+              onEdit={onEdit}
+              onDelete={onDelete ? () => onDelete(item.id) : undefined}
+            />
+          ) : (
           <div className="lg:grid lg:grid-cols-12 lg:gap-8 space-y-6 lg:space-y-0">
             {/* Left Column: Cover Photo + Title + Description */}
             <div className="lg:col-span-7 space-y-6">
@@ -660,60 +798,35 @@ export default function ItemDetailModal({
                   </button>
                 </div>
               )}
-              {/* Video Player (if Videos or Shorts) */}
-              {(subTab === 'Videos' || subTab === 'Shorts') && item.videoUrl && (
-                <div className={`rounded-2xl overflow-hidden border border-zinc-200 bg-black w-full ${subTab === 'Shorts' ? 'aspect-[9/16] max-h-[500px] mx-auto' : 'aspect-video'}`}>
-                  {getEmbedUrl(item.videoUrl) ? (
-                    <iframe
-                      src={getEmbedUrl(item.videoUrl)!}
-                      className="w-full h-full"
-                      allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture"
-                      allowFullScreen
-                    />
-                  ) : (
-                    <div className="w-full h-full flex flex-col items-center justify-center text-zinc-400 p-4">
-                      <Video size={36} className="mb-2 text-zinc-500" />
-                      <a
-                        href={item.videoUrl}
-                        target="_blank"
-                        rel="noopener noreferrer"
-                        className="text-xs text-blue-400 hover:underline flex items-center gap-1"
-                      >
-                        <span>Open {subTab === 'Shorts' ? 'Short' : 'Video'} Stream</span>
-                        <ExternalLink size={13} />
-                      </a>
-                    </div>
-                  )}
-                </div>
-              )}
-
-              {/* Cover Photo (Showbiz News, Photos, Polls, Quiz, Products) */}
-              {subTab !== 'Videos' && subTab !== 'Shorts' && (
-                <div className="rounded-2xl overflow-hidden border border-zinc-200 dark:border-zinc-800 bg-zinc-100 dark:bg-zinc-900 w-full aspect-video">
-                  <img
-                    src={
-                      item.coverPhoto ||
-                      item.photo ||
-                      item.photoUrl ||
-                      item.thumbnail ||
-                      item.thumbnailUrl ||
-                      item.mediaUrl ||
-                      item.image ||
-                      item.imageUrl ||
-                      (Array.isArray(item.photos) && item.photos[0]) ||
-                      'https://images.unsplash.com/photo-1574717024653-61fd2cf4d44d?w=800&auto=format&fit=crop&q=60'
-                    }
-                    alt={item.title || 'Cover'}
-                    className="w-full h-full object-cover"
-                    onError={(e) => {
-                      (e.target as HTMLImageElement).src = getCategoryThumbnailSvg(subTab || 'Videos', item?.title || 'DMM Media', item?.id || '');
-                    }}
-                  />
-                </div>
-              )}
+              {/* Cover Photo (Photos, Quizzes, Products, External Platforms) */}
+              <div
+                className={`rounded-2xl overflow-hidden border border-zinc-200 dark:border-zinc-800 w-full aspect-video ${
+                  subTab === 'Photos' ? 'bg-zinc-950' : 'bg-zinc-100 dark:bg-zinc-900'
+                }`}
+              >
+                <img
+                  src={
+                    item.coverPhoto ||
+                    item.photo ||
+                    item.photoUrl ||
+                    item.thumbnail ||
+                    item.thumbnailUrl ||
+                    item.mediaUrl ||
+                    item.image ||
+                    item.imageUrl ||
+                    (Array.isArray(item.photos) && item.photos[0]) ||
+                    'https://images.unsplash.com/photo-1574717024653-61fd2cf4d44d?w=800&auto=format&fit=crop&q=60'
+                  }
+                  alt={item.title || 'Cover'}
+                  className={`w-full h-full ${subTab === 'Photos' ? 'object-contain' : 'object-cover'}`}
+                  onError={(e) => {
+                    (e.target as HTMLImageElement).src = getCategoryThumbnailSvg(subTab || 'Videos', item?.title || 'DMM Media', item?.id || '');
+                  }}
+                />
+              </div>
 
               {/* Product Info & Description */}
-              {subTab === 'Products' && (
+              {(subTab as string) === 'Products' && (
                 <div className="space-y-3">
                   <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 p-4 bg-zinc-900 rounded-2xl text-white shadow-lg">
                     <div>
@@ -753,7 +866,7 @@ export default function ItemDetailModal({
               <LikeReactShareBar item={item} subTab={subTab} itemTitle={item.title} />
 
               {/* Author & Dates & Location */}
-              <div className="text-[11px] text-zinc-500 font-medium space-y-1 bg-zinc-50 p-3 rounded-xl border border-zinc-100">
+              <div className="text-[11px] text-zinc-500 dark:text-zinc-400 font-medium space-y-1 bg-zinc-50 dark:bg-zinc-800/50 p-3 rounded-xl border border-zinc-100 dark:border-zinc-800">
                 <div className="flex items-center gap-1.5">
                   <User size={13} className="text-zinc-400" />
                   <span>Author: {authorName}</span>
@@ -773,16 +886,6 @@ export default function ItemDetailModal({
                       </div>
                     )}
                   </>
-                )}
-                <div className="flex items-center gap-1.5">
-                  <Calendar size={13} className="text-zinc-400" />
-                  <span>Published: {item.createdAt?.toDate ? getRelativeTime(item.createdAt.toDate()) : 'N/A'}</span>
-                </div>
-                {item.updatedAt && (
-                  <div className="flex items-center gap-1.5">
-                    <Pencil size={13} className="text-zinc-400" />
-                    <span>Edited: {getRelativeTime(item.updatedAt)}</span>
-                  </div>
                 )}
               </div>
 
@@ -819,7 +922,7 @@ export default function ItemDetailModal({
               )}
 
               {/* Document Content / Description */}
-              {subTab !== 'Products' && (item.document || item.description) && (
+              {(subTab as string) !== 'Products' && (item.document || item.description) && (
                 <div className="space-y-2 pt-2 border-t border-zinc-100">
                   <h4 className="text-xs font-bold uppercase tracking-wider text-zinc-500">
                     Description
@@ -835,7 +938,7 @@ export default function ItemDetailModal({
                 <div className="space-y-3 pt-2 border-t border-zinc-100">
                   <div className="flex items-center justify-between">
                     <h4 className="text-xs font-bold uppercase tracking-wider text-zinc-600">
-                      Other Photos ({otherPhotosList.length})
+                      Other Photos
                     </h4>
                     <span className="text-[11px] font-semibold text-zinc-500">
                       {photoViewMode === 'slideshow' ? 'Slideshow' : 'Scroll View'}
@@ -848,43 +951,40 @@ export default function ItemDetailModal({
                     /* Scroll mode: grid list of all other photos */
                     <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
                       {otherPhotosList.map((photoItem, idx) => {
-                        const badgeText = `${idx + 1} of ${otherPhotosList.length}`;
-
                         return (
                           <div
                             key={photoItem.id || idx}
-                            className="rounded-2xl overflow-hidden border border-zinc-200 bg-zinc-50/80 p-3 flex flex-col justify-between space-y-2.5 shadow-2xs hover:border-zinc-300 transition-all"
+                            className="rounded-2xl overflow-hidden border border-zinc-200 dark:border-zinc-700 bg-zinc-50/80 dark:bg-zinc-800/50 p-3 flex flex-col space-y-2.5 shadow-2xs hover:border-zinc-300 transition-all"
                           >
-                            <div>
-                              {/* Image with Badge */}
-                              <div className="relative aspect-video rounded-xl overflow-hidden bg-black/5 border border-zinc-200/80 mb-2">
-                                <img
-                                  src={photoItem.photo}
-                                  alt={photoItem.title || `Photo ${badgeText}`}
-                                  className="w-full h-full object-cover"
-                                />
-                                <span className="absolute top-2 left-2 px-2.5 py-0.5 rounded-full text-[11px] font-extrabold bg-zinc-900 text-white shadow-xs tracking-wide">
-                                  {badgeText}
-                                </span>
-                              </div>
-
-                              {/* Title & Description */}
-                              {photoItem.title && (
-                                <h5 className="text-xs sm:text-sm font-bold text-zinc-900 line-clamp-1 mb-1">
-                                  {photoItem.title}
-                                </h5>
-                              )}
-                              {photoItem.description && (
-                                <p className="text-xs text-zinc-600 leading-relaxed whitespace-pre-wrap">
-                                  {photoItem.description}
-                                </p>
-                              )}
+                            {/* 1. Number Badge */}
+                            <div className="flex items-center">
+                              <span className="inline-flex items-center px-2.5 py-0.5 rounded-lg bg-zinc-200/75 dark:bg-zinc-800 border border-zinc-200 dark:border-zinc-700 text-[11px] font-bold text-zinc-700 dark:text-zinc-200 tabular-nums">
+                                {idx + 1} of {otherPhotosList.length}
+                              </span>
                             </div>
 
-                            {!photoItem.title && !photoItem.description && (
-                              <span className="text-[10px] text-zinc-400 font-medium">
-                                Photo #{idx + 1}
-                              </span>
+                            {/* 2. Photo (Strict 16:9 Aspect Ratio) */}
+                            <div className="relative w-full aspect-video rounded-xl overflow-hidden bg-zinc-950 border border-zinc-200/80 dark:border-zinc-700">
+                              <img
+                                src={photoItem.photo}
+                                alt={photoItem.title || `Photo ${idx + 1} of ${otherPhotosList.length}`}
+                                referrerPolicy="no-referrer"
+                                className="w-full h-full object-contain mx-auto block"
+                              />
+                            </div>
+
+                            {/* 3. Title */}
+                            {photoItem.title && (
+                              <h5 className="text-xs sm:text-sm font-bold text-zinc-900 dark:text-zinc-100 break-words">
+                                {photoItem.title}
+                              </h5>
+                            )}
+
+                            {/* 4. Description */}
+                            {photoItem.description && (
+                              <p className="text-xs text-zinc-600 dark:text-zinc-300 leading-relaxed whitespace-pre-wrap break-words">
+                                {photoItem.description}
+                              </p>
                             )}
                           </div>
                         );
@@ -894,147 +994,54 @@ export default function ItemDetailModal({
                 </div>
               )}
 
-              {/* Polls: Interactive Poll */}
-              {subTab === 'Polls' && item.poll && (() => {
-                const totalVotes = (item.poll.options || []).reduce(
-                  (sum: number, o: any) => sum + (o.votes || 0),
-                  0
-                );
-
-                return (
-                  <div className="p-4 rounded-2xl bg-zinc-50 border border-zinc-200 space-y-3">
-                    <div className="flex items-center justify-between gap-2 flex-wrap">
-                      <h4 className="text-sm font-bold text-zinc-900">
-                        {item.poll.question || item.title}
-                      </h4>
-                      {totalVotes > 0 && (
-                        <span className="text-[11px] font-bold text-zinc-500 bg-zinc-200/60 px-2 py-0.5 rounded-full">
-                          {totalVotes} {totalVotes === 1 ? 'vote' : 'votes'}
-                        </span>
-                      )}
-                    </div>
-
-                    <div className="space-y-2">
-                      {item.poll.options?.map((opt: any) => {
-                        const optionVotes = opt.votes || (selectedPollOption === opt.id ? 1 : 0);
-                        const calcPct = totalVotes > 0 ? Math.round((optionVotes / totalVotes) * 100) : (selectedPollOption === opt.id ? 100 : 0);
-                        const isSelected = selectedPollOption === opt.id;
-
-                        return (
-                          <button
-                            key={opt.id}
-                            type="button"
-                            onClick={() => handleVotePoll(opt.id)}
-                            className={`w-full p-3 rounded-xl border text-left text-xs sm:text-sm font-semibold transition-all relative overflow-hidden cursor-pointer flex items-center justify-between ${
-                              isSelected
-                                ? 'border-zinc-900 bg-zinc-900 text-white shadow-2xs'
-                                : 'border-zinc-200 bg-white text-zinc-800 hover:border-zinc-300'
-                            }`}
-                          >
-                            {/* Vote progress fill bar */}
-                            {(pollVoted || totalVotes > 0) && (
-                              <div
-                                className={`absolute top-0 bottom-0 left-0 transition-all duration-300 pointer-events-none opacity-20 ${
-                                  isSelected ? 'bg-white' : 'bg-zinc-900'
-                                }`}
-                                style={{ width: `${calcPct}%` }}
-                              />
-                            )}
-
-                            <span className="relative z-10 flex items-center gap-2">
-                              {isSelected && <CheckCircle size={16} className="text-emerald-400 shrink-0" />}
-                              <span>{opt.text}</span>
-                            </span>
-
-                            {(pollVoted || totalVotes > 0) && (
-                              <span className={`relative z-10 text-xs font-bold ${isSelected ? 'text-zinc-200' : 'text-zinc-500'}`}>
-                                {calcPct}% ({optionVotes})
-                              </span>
-                            )}
-                          </button>
-                        );
-                      })}
-                    </div>
-                    {pollVoted && (
-                      <p className="text-xs text-emerald-600 font-semibold flex items-center gap-1 mt-1">
-                        <CheckCircle size={13} />
-                        <span>Your vote is saved to Firestore!</span>
-                      </p>
-                    )}
+              {/* SELECTED OTHER PHOTOS FROM CLOUD FIRESTORE */}
+              {resolvedSelectedPhotos.length > 0 && (
+                <div className="space-y-3 pt-2 border-t border-zinc-100 dark:border-zinc-800">
+                  <div className="flex items-center justify-between">
+                    <h4 className="text-xs font-bold uppercase tracking-wider text-zinc-600 dark:text-zinc-300">
+                      Select Other Photo
+                    </h4>
                   </div>
-                );
-              })()}
-
-              {/* Quiz: Interactive Quiz */}
-              {subTab === 'Quizzes' && item.quiz?.questions && (
-                <div className="p-4 rounded-2xl bg-zinc-50 border border-zinc-200 space-y-4">
-                  <h4 className="text-sm font-bold text-zinc-900">
-                    Quiz Questions ({item.quiz.questions.length})
-                  </h4>
-                  <div className="space-y-4">
-                    {item.quiz.questions.map((q: any, qIdx: number) => (
-                      <div key={q.id || qIdx} className="p-3 bg-white border border-zinc-200 rounded-xl space-y-2">
-                        <p className="text-xs sm:text-sm font-bold text-zinc-800">
-                          {qIdx + 1}. {q.question}
-                        </p>
-                        <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
-                          {q.options?.map((opt: string, optIdx: number) => {
-                            const isSelected = quizAnswers[qIdx] === optIdx;
-                            const isCorrect = q.correctIndex === optIdx;
-                            let btnStyle = 'border-zinc-200 bg-zinc-50 text-zinc-700 hover:bg-zinc-100';
-
-                            if (quizSubmitted) {
-                              if (isCorrect) {
-                                btnStyle = 'border-emerald-500 bg-emerald-50 text-emerald-800 font-bold';
-                              } else if (isSelected && !isCorrect) {
-                                btnStyle = 'border-rose-400 bg-rose-50 text-rose-800 line-through';
-                              }
-                            } else if (isSelected) {
-                              btnStyle = 'border-zinc-900 bg-zinc-900 text-white font-bold';
-                            }
-
-                            return (
-                              <button
-                                key={optIdx}
-                                type="button"
-                                disabled={quizSubmitted}
-                                onClick={() => setQuizAnswers({ ...quizAnswers, [qIdx]: optIdx })}
-                                className={`p-2.5 rounded-lg border text-xs text-left transition-colors cursor-pointer ${btnStyle}`}
-                              >
-                                <span className="font-bold mr-1.5">{String.fromCharCode(65 + optIdx)}.</span>
-                                <span>{opt}</span>
-                              </button>
-                            );
-                          })}
+                  <div className="grid grid-cols-2 sm:grid-cols-3 gap-3">
+                    {resolvedSelectedPhotos.map((photo, idx) => (
+                      <div
+                        key={photo.id || idx}
+                        className="rounded-2xl overflow-hidden border border-zinc-200 dark:border-zinc-700 bg-zinc-50/80 dark:bg-zinc-800/50 p-2.5 flex flex-col gap-2 shadow-2xs"
+                      >
+                        <div className="aspect-video w-full rounded-xl overflow-hidden bg-zinc-950 relative">
+                          {photo.url ? (
+                            <img
+                              src={photo.url}
+                              alt={photo.title || 'Selected Photo'}
+                              className="w-full h-full object-contain"
+                            />
+                          ) : (
+                            <div className="w-full h-full flex items-center justify-center text-zinc-400">
+                              <ImageIcon size={22} />
+                            </div>
+                          )}
+                          {photo.source && (
+                            <span className="absolute top-2 left-2 px-2 py-0.5 rounded-md text-[10px] font-bold bg-zinc-900/80 text-white">
+                              {photo.source}
+                            </span>
+                          )}
+                        </div>
+                        <div className="space-y-0.5">
+                          <h5 className="text-xs font-bold text-zinc-900 dark:text-zinc-100 truncate">
+                            {photo.title || 'Firestore Photo'}
+                          </h5>
+                          {photo.docId && (
+                            <p className="text-[10px] text-zinc-500 dark:text-zinc-400 truncate">
+                              ID: {photo.docId}
+                            </p>
+                          )}
                         </div>
                       </div>
                     ))}
                   </div>
-
-                  {!quizSubmitted ? (
-                    <button
-                      type="button"
-                      onClick={handleSubmitQuiz}
-                      className="px-4 py-2 bg-zinc-900 hover:bg-zinc-800 text-white rounded-xl text-xs font-bold transition-colors cursor-pointer"
-                    >
-                      Submit Quiz Answers
-                    </button>
-                  ) : (
-                    <div className="p-3 bg-emerald-50 border border-emerald-200 rounded-xl text-xs text-emerald-800 font-semibold flex items-center gap-2">
-                      <CheckCircle size={16} />
-                      <span>
-                        Score:{' '}
-                        {
-                          item.quiz.questions.filter(
-                            (q: any, idx: number) => quizAnswers[idx] === q.correctIndex
-                          ).length
-                        }{' '}
-                        / {item.quiz.questions.length} Correct
-                      </span>
-                    </div>
-                  )}
                 </div>
               )}
+
             </div>
 
             {/* Right Column: Collaborators + Tags + Related Content + Comments */}
@@ -1109,28 +1116,22 @@ export default function ItemDetailModal({
                 </div>
               )}
 
-              {/* Tags in Body */}
-              {Array.isArray(item.tags) && item.tags.length > 0 && (
-                <div className="space-y-1.5 p-3.5 bg-zinc-50 dark:bg-zinc-900 rounded-2xl border border-zinc-200/80 dark:border-zinc-800">
-                  <h4 className="text-[11px] font-bold uppercase tracking-wider text-zinc-500 dark:text-zinc-400 flex items-center gap-1.5">
-                    <Tag size={12} className="text-zinc-400" />
-                    <span>Tags</span>
-                  </h4>
-                  <div className="flex items-center gap-1.5 flex-wrap pt-0.5">
-                    {item.tags.map((tag: string) => {
-                      const style = getTagStyle(tag);
-                      return (
-                        <span
-                          key={tag}
-                          className={`inline-flex items-center px-2.5 py-1 rounded-lg text-xs font-bold border shadow-2xs ${style.bg} ${style.text} ${style.border}`}
-                        >
-                          #{tag}
-                        </span>
-                      );
-                    })}
-                  </div>
-                </div>
-              )}
+              {/* View Contents Tags Section */}
+              <ContentTagsSection
+                tags={item?.tags}
+                currentItemId={item?.id}
+                userId={currentUser?.uid}
+                fallbackItems={relatedItems}
+                onSelectTag={onSelectTag}
+                onNavigateToTagsPage={onNavigateToTagsPage}
+                onSelectRelatedItem={(rel) => {
+                  if (rel.colName === getCollectionNameFromTab(subTab)) {
+                    handleSelectRelatedItem(rel.rawItem);
+                  } else {
+                    onNavigateToTagsPage?.();
+                  }
+                }}
+              />
 
               {/* Related Content Section from Firestore */}
               <div className="space-y-3 pt-4 lg:pt-0 border-t lg:border-t-0 border-zinc-100 dark:border-zinc-800">
@@ -1196,6 +1197,7 @@ export default function ItemDetailModal({
               />
             </div>
           </div>
+          )}
         </div>
       </div>
 

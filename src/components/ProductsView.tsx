@@ -22,6 +22,7 @@ import {
 } from 'lucide-react';
 import { CreateProductModal } from './CreateProductModal';
 import { ProductSpecsList, detectDeviceCategory, getSpecsTemplate } from './ProductSpecsList';
+import { getPublishedAndEditedDateTime } from '../utils/dateHelper';
 
 interface Product {
   id: string;
@@ -175,7 +176,11 @@ export const ProductsView: React.FC = () => {
     if (!selectedProduct) return;
     setSavingDesc(true);
     const newDesc = inlineDescText.trim();
-    const updatedProd: Product = { ...selectedProduct, description: newDesc };
+    const updatedProd: Product = {
+      ...selectedProduct,
+      description: newDesc,
+      updatedAt: new Date().toISOString()
+    } as Product;
 
     setSelectedProduct(updatedProd);
     setProducts((prev) => prev.map((p) => (p.id === selectedProduct.id ? updatedProd : p)));
@@ -419,23 +424,41 @@ export const ProductsView: React.FC = () => {
                 </div>
               </div>
 
-              {/* Metadata Badges */}
-              {(selectedProduct.pageId || selectedProduct.eventId) && (
-                <div className="flex flex-wrap gap-2 text-[11px] text-zinc-500 dark:text-zinc-400 bg-zinc-50 dark:bg-zinc-800/40 p-2.5 rounded-xl border border-zinc-100 dark:border-zinc-800">
-                  {selectedProduct.pageId && (
-                    <div className="flex items-center gap-1">
-                      <Globe size={13} className="text-zinc-400" />
-                      <span>Page: <strong className="text-zinc-700 dark:text-zinc-300">{selectedProduct.pageId}</strong></span>
-                    </div>
-                  )}
-                  {selectedProduct.eventId && (
-                    <div className="flex items-center gap-1">
-                      <Calendar size={13} className="text-zinc-400" />
-                      <span>Event: <strong className="text-zinc-700 dark:text-zinc-300">{selectedProduct.eventId}</strong></span>
-                    </div>
-                  )}
-                </div>
-              )}
+              {/* Metadata & Published / Edited Date and Time */}
+              {(() => {
+                const { publishedText, editedText } = getPublishedAndEditedDateTime(selectedProduct);
+                if (!selectedProduct.pageId && !selectedProduct.eventId && !publishedText && !editedText) {
+                  return null;
+                }
+                return (
+                  <div className="flex flex-wrap items-center gap-x-4 gap-y-1.5 text-[11px] text-zinc-500 dark:text-zinc-400 bg-zinc-50 dark:bg-zinc-800/40 p-2.5 rounded-xl border border-zinc-100 dark:border-zinc-800">
+                    {selectedProduct.pageId && (
+                      <div className="flex items-center gap-1">
+                        <Globe size={13} className="text-zinc-400" />
+                        <span>Page: <strong className="text-zinc-700 dark:text-zinc-300">{selectedProduct.pageId}</strong></span>
+                      </div>
+                    )}
+                    {selectedProduct.eventId && (
+                      <div className="flex items-center gap-1">
+                        <Calendar size={13} className="text-zinc-400" />
+                        <span>Event: <strong className="text-zinc-700 dark:text-zinc-300">{selectedProduct.eventId}</strong></span>
+                      </div>
+                    )}
+                    {publishedText && (
+                      <div className="flex items-center gap-1 tabular-nums">
+                        <Calendar size={13} className="text-zinc-400 shrink-0" />
+                        <span>Published: <strong className="text-zinc-700 dark:text-zinc-300">{publishedText}</strong></span>
+                      </div>
+                    )}
+                    {editedText && (
+                      <div className="flex items-center gap-1 tabular-nums">
+                        <Pencil size={13} className="text-zinc-400 shrink-0" />
+                        <span>Edited: <strong className="text-zinc-700 dark:text-zinc-300">{editedText}</strong></span>
+                      </div>
+                    )}
+                  </div>
+                );
+              })()}
 
               {/* 🌟 Main Product Description Section */}
               <div className="space-y-2 pt-2">

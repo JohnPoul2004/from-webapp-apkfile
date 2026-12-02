@@ -1,654 +1,929 @@
-import React, { useState, useEffect, useMemo } from 'react';
+import React, { useState, useEffect, useMemo, useCallback } from 'react';
 import {
-  History,
+  Activity,
   Search,
-  Filter,
-  Trash2,
-  Download,
   RefreshCw,
-  PlusCircle,
-  Pencil,
-  RotateCcw,
-  Settings,
-  ShieldCheck,
-  LogIn,
-  Eye,
-  Video,
-  Newspaper,
-  Image as ImageIcon,
-  Vote,
-  HelpCircle,
-  Layers,
+  Download,
+  Trash2,
+  CheckCircle2,
+  AlertTriangle,
+  Info,
+  XCircle,
   Calendar,
-  User,
-  CheckCircle,
-  AlertCircle,
+  Clock,
+  User as UserIcon,
+  Layers,
+  Filter,
+  RotateCcw,
+  ChevronRight,
+  ChevronDown,
+  X,
   FileJson,
   FileSpreadsheet,
-  X,
-  ChevronRight,
-  Info
+  PlusCircle,
+  Pencil,
+  UserPlus,
+  LogIn,
+  MessageSquare,
+  ShoppingBag,
+  FileText,
+  CalendarClock,
+  Settings as SettingsIcon
 } from 'lucide-react';
 import {
   ActivityLogEntry,
-  ActivityAction,
-  ActivityCategory,
+  ACTIVITY_DISPLAY_CATEGORIES,
+  ActivityDisplayCategory,
   fetchActivityLogs,
+  getLocalActivityLogs,
   clearAllActivityLogs,
-  exportActivityLogsFile
+  exportActivityLogsFile,
+  resolveActivityDisplayCategory,
+  resolveActivityActorName
 } from '../utils/activityLogger';
-import { getRelativeTime } from '../utils/dateHelper';
 
 interface ActivityLogViewProps {
   userId?: string;
   userEmail?: string;
+  userName?: string;
+  userPhotoURL?: string;
   onNavigateToSection?: (section: string) => void;
+}
+
+type DateRangePreset = 'all' | 'today' | '7d' | '30d' | 'custom';
+
+const PAGE_SIZE = 12;
+
+function getInitials(name: string): string {
+  const parts = (name || 'A').trim().split(/\s+/);
+  if (parts.length === 1) return parts[0].slice(0, 2).toUpperCase();
+  return `${parts[0][0] || ''}${parts[parts.length - 1][0] || ''}`.toUpperCase();
+}
+
+function getCategoryMeta(cat: ActivityDisplayCategory): {
+  icon: React.ReactNode;
+  badgeClass: string;
+} {
+  switch (cat) {
+    case 'Content Created':
+      return {
+        icon: <PlusCircle size={13} />,
+        badgeClass: 'text-emerald-700 dark:text-emerald-300 bg-emerald-50 dark:bg-emerald-950/50 border-emerald-200 dark:border-emerald-800/60'
+      };
+    case 'Content Edited':
+      return {
+        icon: <Pencil size={13} />,
+        badgeClass: 'text-blue-700 dark:text-blue-300 bg-blue-50 dark:bg-blue-950/50 border-blue-200 dark:border-blue-800/60'
+      };
+    case 'Content Deleted':
+      return {
+        icon: <Trash2 size={13} />,
+        badgeClass: 'text-rose-700 dark:text-rose-300 bg-rose-50 dark:bg-rose-950/50 border-rose-200 dark:border-rose-800/60'
+      };
+    case 'User Registered':
+      return {
+        icon: <UserPlus size={13} />,
+        badgeClass: 'text-violet-700 dark:text-violet-300 bg-violet-50 dark:bg-violet-950/50 border-violet-200 dark:border-violet-800/60'
+      };
+    case 'User Login':
+      return {
+        icon: <LogIn size={13} />,
+        badgeClass: 'text-sky-700 dark:text-sky-300 bg-sky-50 dark:bg-sky-950/50 border-sky-200 dark:border-sky-800/60'
+      };
+    case 'Comment Submitted':
+      return {
+        icon: <MessageSquare size={13} />,
+        badgeClass: 'text-indigo-700 dark:text-indigo-300 bg-indigo-50 dark:bg-indigo-950/50 border-indigo-200 dark:border-indigo-800/60'
+      };
+    case 'Product Published':
+      return {
+        icon: <ShoppingBag size={13} />,
+        badgeClass: 'text-amber-700 dark:text-amber-300 bg-amber-50 dark:bg-amber-950/50 border-amber-200 dark:border-amber-800/60'
+      };
+    case 'Page Created':
+      return {
+        icon: <FileText size={13} />,
+        badgeClass: 'text-teal-700 dark:text-teal-300 bg-teal-50 dark:bg-teal-950/50 border-teal-200 dark:border-teal-800/60'
+      };
+    case 'Event Updated':
+      return {
+        icon: <CalendarClock size={13} />,
+        badgeClass: 'text-orange-700 dark:text-orange-300 bg-orange-50 dark:bg-orange-950/50 border-orange-200 dark:border-orange-800/60'
+      };
+    case 'Settings Changed':
+    default:
+      return {
+        icon: <SettingsIcon size={13} />,
+        badgeClass: 'text-slate-700 dark:text-slate-300 bg-slate-100 dark:bg-slate-800 border-slate-200 dark:border-slate-700'
+      };
+  }
+}
+
+function getStatusMeta(status: ActivityLogEntry['status']): {
+  label: string;
+  icon: React.ReactNode;
+  className: string;
+} {
+  switch (status) {
+    case 'warning':
+      return {
+        label: 'Warning',
+        icon: <AlertTriangle size={13} />,
+        className: 'text-amber-700 dark:text-amber-300 bg-amber-50 dark:bg-amber-950/40 border-amber-200 dark:border-amber-800/60'
+      };
+    case 'error':
+      return {
+        label: 'Failed',
+        icon: <XCircle size={13} />,
+        className: 'text-rose-700 dark:text-rose-300 bg-rose-50 dark:bg-rose-950/40 border-rose-200 dark:border-rose-800/60'
+      };
+    case 'info':
+      return {
+        label: 'Recorded',
+        icon: <Info size={13} />,
+        className: 'text-sky-700 dark:text-sky-300 bg-sky-50 dark:bg-sky-950/40 border-sky-200 dark:border-sky-800/60'
+      };
+    case 'success':
+    default:
+      return {
+        label: 'Completed',
+        icon: <CheckCircle2 size={13} />,
+        className: 'text-emerald-700 dark:text-emerald-300 bg-emerald-50 dark:bg-emerald-950/40 border-emerald-200 dark:border-emerald-800/60'
+      };
+  }
+}
+
+function formatDateTimeDisplay(isoString: string): { date: string; time: string; relative: string } {
+  const dateObj = new Date(isoString);
+  if (Number.isNaN(dateObj.getTime())) {
+    return { date: 'Unknown date', time: '', relative: '' };
+  }
+
+  const date = dateObj.toLocaleDateString('en-US', {
+    month: 'short',
+    day: 'numeric',
+    year: 'numeric'
+  });
+  const time = dateObj.toLocaleTimeString('en-US', {
+    hour: '2-digit',
+    minute: '2-digit',
+    hour12: true
+  });
+
+  const diffSec = Math.floor((Date.now() - dateObj.getTime()) / 1000);
+  let relative = date;
+  if (diffSec < 60) relative = 'Just now';
+  else if (diffSec < 3600) relative = `${Math.floor(diffSec / 60)}m ago`;
+  else if (diffSec < 86400) relative = `${Math.floor(diffSec / 3600)}h ago`;
+  else if (diffSec < 604800) relative = `${Math.floor(diffSec / 86400)}d ago`;
+
+  return { date, time, relative };
 }
 
 export const ActivityLogView: React.FC<ActivityLogViewProps> = ({
   userId,
   userEmail,
+  userName,
+  userPhotoURL,
   onNavigateToSection
 }) => {
   const [logs, setLogs] = useState<ActivityLogEntry[]>([]);
   const [loading, setLoading] = useState(true);
-  const [searchQuery, setSearchQuery] = useState('');
-  const [selectedAction, setSelectedAction] = useState<string>('ALL');
-  const [selectedCategory, setSelectedCategory] = useState<string>('ALL');
-  const [timeFilter, setTimeFilter] = useState<'ALL' | 'TODAY' | 'WEEK' | 'MONTH'>('ALL');
-  const [selectedLogDetail, setSelectedLogDetail] = useState<ActivityLogEntry | null>(null);
-  const [showClearConfirm, setShowClearConfirm] = useState(false);
-  const [noticeMessage, setNoticeMessage] = useState<string | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const [isRefreshing, setIsRefreshing] = useState(false);
 
-  const loadLogs = async () => {
+  // Filters
+  const [searchQuery, setSearchQuery] = useState('');
+  const [selectedCategory, setSelectedCategory] = useState<string>('All');
+  const [selectedUser, setSelectedUser] = useState<string>('All');
+  const [dateRangePreset, setDateRangePreset] = useState<DateRangePreset>('all');
+  const [customStartDate, setCustomStartDate] = useState<string>('');
+  const [customEndDate, setCustomEndDate] = useState<string>('');
+
+  // Pagination (Load More)
+  const [visibleCount, setVisibleCount] = useState<number>(PAGE_SIZE);
+
+  // Modals / Menus
+  const [selectedLog, setSelectedLog] = useState<ActivityLogEntry | null>(null);
+  const [showClearConfirm, setShowClearConfirm] = useState(false);
+  const [isClearing, setIsClearing] = useState(false);
+  const [showExportMenu, setShowExportMenu] = useState(false);
+
+  const loadLogs = useCallback(async (showSpinner = true) => {
     if (!userId) {
+      setLogs([]);
       setLoading(false);
+      setError(null);
       return;
     }
-    setLoading(true);
+
+    if (showSpinner) setLoading(true);
+    setError(null);
+
     try {
       const data = await fetchActivityLogs(userId);
       setLogs(data);
-    } catch {
-      // fallback
+    } catch (err: any) {
+      console.warn('Firestore activity log read error:', err);
+      const localFallback = getLocalActivityLogs(userId).sort(
+        (a, b) => new Date(b.timestamp).getTime() - new Date(a.timestamp).getTime()
+      );
+      setLogs(localFallback);
+      if (localFallback.length === 0) {
+        setError('Unable to retrieve activity logs from Firestore right now.');
+      }
     } finally {
       setLoading(false);
+      setIsRefreshing(false);
     }
-  };
-
-  useEffect(() => {
-    loadLogs();
   }, [userId]);
 
-  // Listen for realtime activity log events dispatched across the app
   useEffect(() => {
-    const handleActivityLogged = () => {
+    loadLogs(true);
+  }, [loadLogs]);
+
+  // Listen for real-time logged activities across components
+  useEffect(() => {
+    const handleNewActivity = () => {
       if (userId) {
-        fetchActivityLogs(userId).then((data) => setLogs(data));
+        loadLogs(false);
       }
     };
-    window.addEventListener('dmm:activity-logged', handleActivityLogged);
-    return () => window.removeEventListener('dmm:activity-logged', handleActivityLogged);
-  }, [userId]);
+    window.addEventListener('dmm:activity-logged', handleNewActivity);
+    return () => window.removeEventListener('dmm:activity-logged', handleNewActivity);
+  }, [userId, loadLogs]);
+
+  // Reset pagination when filters change
+  useEffect(() => {
+    setVisibleCount(PAGE_SIZE);
+  }, [searchQuery, selectedCategory, selectedUser, dateRangePreset, customStartDate, customEndDate]);
+
+  const handleRefresh = () => {
+    setIsRefreshing(true);
+    loadLogs(false);
+  };
 
   const handleClearAll = async () => {
     if (!userId) return;
+    setIsClearing(true);
     try {
       await clearAllActivityLogs(userId);
       setLogs([]);
       setShowClearConfirm(false);
-      setNoticeMessage('Activity logs cleared successfully.');
-      setTimeout(() => setNoticeMessage(null), 3000);
-    } catch {
-      setNoticeMessage('Failed to clear logs.');
-      setTimeout(() => setNoticeMessage(null), 3000);
+    } finally {
+      setIsClearing(false);
     }
   };
 
-  const handleExport = (format: 'json' | 'csv') => {
-    if (filteredLogs.length === 0) {
-      setNoticeMessage('No logs matching current filters to export.');
-      setTimeout(() => setNoticeMessage(null), 3000);
-      return;
-    }
-    exportActivityLogsFile(filteredLogs, format);
-    setNoticeMessage(`Exported ${filteredLogs.length} audit logs as ${format.toUpperCase()}.`);
-    setTimeout(() => setNoticeMessage(null), 3000);
-  };
+  // Enrich logs with resolved display category, actor name, and avatar
+  const enrichedLogs = useMemo(() => {
+    return logs.map((entry) => {
+      const displayCategory = resolveActivityDisplayCategory(entry);
+      const isCurrentActor = Boolean(userId && entry.userId === userId);
+      const actorName =
+        entry.userName?.trim() ||
+        (isCurrentActor && userName?.trim()) ||
+        resolveActivityActorName(entry);
+      const actorEmail = entry.userEmail || (isCurrentActor ? userEmail : undefined);
+      const actorPhoto = entry.userPhotoURL || (isCurrentActor ? userPhotoURL : undefined);
 
-  // Filter logs based on search, action, category, and date
+      return {
+        entry,
+        displayCategory,
+        actorName,
+        actorEmail,
+        actorPhoto
+      };
+    });
+  }, [logs, userId, userName, userEmail, userPhotoURL]);
+
+  // Unique user options for filter dropdown
+  const availableUsers = useMemo(() => {
+    const map = new Map<string, string>();
+    enrichedLogs.forEach(({ actorName, actorEmail }) => {
+      const key = actorEmail || actorName;
+      if (!map.has(key)) {
+        map.set(key, actorEmail ? `${actorName} (${actorEmail})` : actorName);
+      }
+    });
+    return Array.from(map.entries()).map(([key, label]) => ({ key, label }));
+  }, [enrichedLogs]);
+
+  // Apply Search + Category + User + Date Range filters (always ordered newest first)
   const filteredLogs = useMemo(() => {
-    return logs.filter((log) => {
-      // Search text
-      if (searchQuery.trim()) {
-        const q = searchQuery.toLowerCase().trim();
-        const matchTitle = (log.title || '').toLowerCase().includes(q);
-        const matchDetails = (log.details || '').toLowerCase().includes(q);
-        const matchSection = (log.section || '').toLowerCase().includes(q);
-        const matchCategory = (log.category || '').toLowerCase().includes(q);
-        if (!matchTitle && !matchDetails && !matchSection && !matchCategory) {
-          return false;
-        }
-      }
+    const now = new Date();
+    const startOfToday = new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime();
+    const sevenDaysAgo = now.getTime() - 7 * 24 * 60 * 60 * 1000;
+    const thirtyDaysAgo = now.getTime() - 30 * 24 * 60 * 60 * 1000;
+    const customStartMs = customStartDate ? new Date(`${customStartDate}T00:00:00`).getTime() : null;
+    const customEndMs = customEndDate ? new Date(`${customEndDate}T23:59:59`).getTime() : null;
 
-      // Action Filter
-      if (selectedAction !== 'ALL' && log.action !== selectedAction) {
+    const q = searchQuery.trim().toLowerCase();
+
+    return enrichedLogs.filter(({ entry, displayCategory, actorName, actorEmail }) => {
+      if (selectedCategory !== 'All' && displayCategory !== selectedCategory) {
         return false;
       }
 
-      // Category Filter
-      if (selectedCategory !== 'ALL' && log.category !== selectedCategory) {
+      const userKey = actorEmail || actorName;
+      if (selectedUser !== 'All' && userKey !== selectedUser) {
         return false;
       }
 
-      // Time Filter
-      if (timeFilter !== 'ALL') {
-        const logTime = new Date(log.timestamp).getTime();
-        const now = Date.now();
-        if (timeFilter === 'TODAY') {
-          const oneDay = 24 * 60 * 60 * 1000;
-          if (now - logTime > oneDay) return false;
-        } else if (timeFilter === 'WEEK') {
-          const sevenDays = 7 * 24 * 60 * 60 * 1000;
-          if (now - logTime > sevenDays) return false;
-        } else if (timeFilter === 'MONTH') {
-          const thirtyDays = 30 * 24 * 60 * 60 * 1000;
-          if (now - logTime > thirtyDays) return false;
-        }
+      const ts = new Date(entry.timestamp).getTime();
+      if (dateRangePreset === 'today' && ts < startOfToday) return false;
+      if (dateRangePreset === '7d' && ts < sevenDaysAgo) return false;
+      if (dateRangePreset === '30d' && ts < thirtyDaysAgo) return false;
+      if (dateRangePreset === 'custom') {
+        if (customStartMs !== null && ts < customStartMs) return false;
+        if (customEndMs !== null && ts > customEndMs) return false;
+      }
+
+      if (q) {
+        const haystack = [
+          entry.title,
+          entry.details,
+          displayCategory,
+          entry.section,
+          actorName,
+          actorEmail
+        ]
+          .filter(Boolean)
+          .join(' ')
+          .toLowerCase();
+        if (!haystack.includes(q)) return false;
       }
 
       return true;
     });
-  }, [logs, searchQuery, selectedAction, selectedCategory, timeFilter]);
+  }, [
+    enrichedLogs,
+    searchQuery,
+    selectedCategory,
+    selectedUser,
+    dateRangePreset,
+    customStartDate,
+    customEndDate
+  ]);
 
-  // Statistics calculation
-  const stats = useMemo(() => {
-    const total = logs.length;
-    const creates = logs.filter((l) => l.action === 'CREATE').length;
-    const updates = logs.filter((l) => l.action === 'UPDATE' || l.action === 'STATUS_CHANGE').length;
-    const deletes = logs.filter((l) => l.action === 'DELETE').length;
-    const settings = logs.filter((l) => l.action === 'SETTINGS' || l.action === 'SECURITY' || l.action === 'AUTH').length;
-    return { total, creates, updates, deletes, settings };
-  }, [logs]);
+  const visibleLogs = useMemo(
+    () => filteredLogs.slice(0, visibleCount),
+    [filteredLogs, visibleCount]
+  );
 
-  const getActionBadge = (action: ActivityAction) => {
-    switch (action) {
-      case 'CREATE':
-        return (
-          <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[11px] font-bold bg-emerald-50 text-emerald-700 dark:bg-emerald-950/50 dark:text-emerald-300 border border-emerald-200 dark:border-emerald-800">
-            <PlusCircle size={11} />
-            CREATE
-          </span>
-        );
-      case 'UPDATE':
-        return (
-          <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[11px] font-bold bg-blue-50 text-blue-700 dark:bg-blue-950/50 dark:text-blue-300 border border-blue-200 dark:border-blue-800">
-            <Pencil size={11} />
-            UPDATE
-          </span>
-        );
-      case 'DELETE':
-        return (
-          <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[11px] font-bold bg-rose-50 text-rose-700 dark:bg-rose-950/50 dark:text-rose-300 border border-rose-200 dark:border-rose-800">
-            <Trash2 size={11} />
-            DELETE
-          </span>
-        );
-      case 'RESTORE':
-        return (
-          <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[11px] font-bold bg-amber-50 text-amber-700 dark:bg-amber-950/50 dark:text-amber-300 border border-amber-200 dark:border-amber-800">
-            <RotateCcw size={11} />
-            RESTORE
-          </span>
-        );
-      case 'SETTINGS':
-        return (
-          <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[11px] font-bold bg-purple-50 text-purple-700 dark:bg-purple-950/50 dark:text-purple-300 border border-purple-200 dark:border-purple-800">
-            <Settings size={11} />
-            SETTINGS
-          </span>
-        );
-      case 'SECURITY':
-      case 'AUTH':
-        return (
-          <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[11px] font-bold bg-indigo-50 text-indigo-700 dark:bg-indigo-950/50 dark:text-indigo-300 border border-indigo-200 dark:border-indigo-800">
-            <ShieldCheck size={11} />
-            {action}
-          </span>
-        );
-      case 'STATUS_CHANGE':
-        return (
-          <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[11px] font-bold bg-teal-50 text-teal-700 dark:bg-teal-950/50 dark:text-teal-300 border border-teal-200 dark:border-teal-800">
-            <Eye size={11} />
-            STATUS
-          </span>
-        );
-      default:
-        return (
-          <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[11px] font-bold bg-zinc-100 text-zinc-700 dark:bg-zinc-800 dark:text-zinc-300 border border-zinc-200 dark:border-zinc-700">
-            {action}
-          </span>
-        );
-    }
+  const hasMore = visibleCount < filteredLogs.length;
+
+  const hasActiveFilters =
+    searchQuery.trim() !== '' ||
+    selectedCategory !== 'All' ||
+    selectedUser !== 'All' ||
+    dateRangePreset !== 'all';
+
+  const resetFilters = () => {
+    setSearchQuery('');
+    setSelectedCategory('All');
+    setSelectedUser('All');
+    setDateRangePreset('all');
+    setCustomStartDate('');
+    setCustomEndDate('');
   };
 
-  const getCategoryIcon = (category: ActivityCategory) => {
-    switch (category) {
-      case 'Videos':
-        return <Video size={13} className="text-red-500" />;
-      case 'News':
-        return <Newspaper size={13} className="text-amber-500" />;
-      case 'Photos':
-        return <ImageIcon size={13} className="text-emerald-500" />;
-      case 'Polls':
-        return <Vote size={13} className="text-purple-500" />;
-      case 'Quizzes':
-        return <HelpCircle size={13} className="text-blue-500" />;
-      case 'Pages':
-        return <Layers size={13} className="text-indigo-500" />;
-      case 'Events':
-        return <Calendar size={13} className="text-orange-500" />;
-      case 'Profile':
-      case 'Auth':
-        return <User size={13} className="text-cyan-500" />;
-      case 'Security':
-        return <ShieldCheck size={13} className="text-violet-500" />;
-      default:
-        return <Info size={13} className="text-zinc-500" />;
-    }
-  };
+  // Concise Summary Metrics
+  const summaryStats = useMemo(() => {
+    const now = new Date();
+    const startOfToday = new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime();
+    let todayCount = 0;
+    let creationCount = 0;
+    let securityOrSettingsCount = 0;
 
-  const formatExactDate = (isoStr: string) => {
-    try {
-      const d = new Date(isoStr);
-      return d.toLocaleString(undefined, {
-        dateStyle: 'medium',
-        timeStyle: 'medium'
-      });
-    } catch {
-      return isoStr;
-    }
-  };
+    enrichedLogs.forEach(({ entry, displayCategory }) => {
+      const ts = new Date(entry.timestamp).getTime();
+      if (ts >= startOfToday) todayCount++;
+      if (
+        displayCategory === 'Content Created' ||
+        displayCategory === 'Page Created' ||
+        displayCategory === 'Product Published'
+      ) {
+        creationCount++;
+      }
+      if (
+        displayCategory === 'Settings Changed' ||
+        displayCategory === 'User Login' ||
+        displayCategory === 'User Registered'
+      ) {
+        securityOrSettingsCount++;
+      }
+    });
+
+    return {
+      total: enrichedLogs.length,
+      today: todayCount,
+      created: creationCount,
+      accountAndSettings: securityOrSettingsCount
+    };
+  }, [enrichedLogs]);
 
   return (
-    <div className="space-y-6 max-w-6xl mx-auto pb-12">
-      {/* Header Banner */}
-      <div className="bg-gradient-to-br from-zinc-900 via-zinc-850 to-zinc-950 text-white rounded-3xl p-6 sm:p-8 shadow-xl border border-zinc-800 relative overflow-hidden">
-        <div className="absolute top-0 right-0 -mt-8 -mr-8 w-48 h-48 bg-indigo-500/10 rounded-full blur-2xl pointer-events-none" />
-        <div className="relative z-10 flex flex-col md:flex-row md:items-center justify-between gap-6">
-          <div className="space-y-2">
-            <div className="inline-flex items-center gap-2 px-3 py-1 rounded-full text-xs font-semibold bg-indigo-500/20 text-indigo-300 border border-indigo-500/30">
-              <History size={13} />
-              <span>Audit Trail & Activity Log</span>
+    <div className="w-full max-w-6xl mx-auto px-3 sm:px-6 py-4 sm:py-6 space-y-5 font-['Montserrat',sans-serif] text-slate-900 dark:text-slate-50">
+      {/* Header Card */}
+      <div className="bg-white dark:bg-[#0F172A] rounded-2xl border border-slate-200 dark:border-[#1E293B] p-5 sm:p-6 shadow-xs">
+        <div className="flex flex-col md:flex-row md:items-center justify-between gap-4">
+          <div className="flex items-start sm:items-center gap-3.5">
+            <div className="w-11 h-11 rounded-xl bg-blue-50 dark:bg-blue-950/50 border border-blue-200 dark:border-blue-800/50 text-blue-600 dark:text-blue-400 flex items-center justify-center shrink-0">
+              <Activity size={22} />
             </div>
-            <h1 className="text-2xl sm:text-3xl font-extrabold tracking-tight text-white">
-              Activity & Audit History
-            </h1>
-            <p className="text-xs sm:text-sm text-zinc-300 max-w-xl leading-relaxed">
-              Track real-time actions, item modifications, creations, deletions, and security changes across all channels to maintain full auditability and confidence.
-            </p>
+            <div>
+              <h1 className="text-xl sm:text-2xl font-bold tracking-tight text-slate-900 dark:text-white">
+                Activity Log
+              </h1>
+              <p className="text-xs sm:text-sm text-slate-500 dark:text-slate-400 mt-0.5">
+                Monitor content updates, user access, publishing events, and configuration changes in real time.
+              </p>
+            </div>
           </div>
 
-          <div className="flex flex-wrap items-center gap-2 shrink-0">
+          <div className="flex items-center gap-2 self-start md:self-auto">
             <button
               type="button"
-              id="refresh-activity-btn"
-              onClick={loadLogs}
-              disabled={loading}
-              className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl text-xs font-bold bg-white/10 hover:bg-white/15 active:scale-98 transition-all border border-white/15 text-white cursor-pointer shadow-xs disabled:opacity-50"
-              title="Refresh logs"
+              onClick={handleRefresh}
+              disabled={isRefreshing || loading}
+              title="Refresh activity log"
+              aria-label="Refresh activity log"
+              className="w-9 h-9 rounded-xl border border-slate-200 dark:border-[#1E293B] bg-slate-50 dark:bg-slate-800/70 hover:bg-slate-100 dark:hover:bg-slate-800 text-slate-600 dark:text-slate-300 flex items-center justify-center transition-colors cursor-pointer disabled:opacity-50"
             >
-              <RefreshCw size={13} className={loading ? 'animate-spin' : ''} />
-              <span>Refresh</span>
+              <RefreshCw size={16} className={isRefreshing ? 'animate-spin' : ''} />
             </button>
 
-            <div className="relative inline-block">
+            <div className="relative">
               <button
                 type="button"
-                id="export-json-btn"
-                onClick={() => handleExport('json')}
-                className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl text-xs font-bold bg-indigo-600 hover:bg-indigo-500 active:scale-98 transition-all text-white cursor-pointer shadow-xs mr-2"
-                title="Export as JSON"
+                onClick={() => setShowExportMenu((prev) => !prev)}
+                disabled={filteredLogs.length === 0}
+                className="h-9 px-3.5 rounded-xl border border-slate-200 dark:border-[#1E293B] bg-slate-50 dark:bg-slate-800/70 hover:bg-slate-100 dark:hover:bg-slate-800 text-slate-700 dark:text-slate-200 text-xs font-semibold flex items-center gap-1.5 transition-colors cursor-pointer disabled:opacity-40"
               >
-                <FileJson size={13} />
-                <span>JSON</span>
+                <Download size={14} />
+                <span>Export</span>
+                <ChevronDown size={13} />
               </button>
-              <button
-                type="button"
-                id="export-csv-btn"
-                onClick={() => handleExport('csv')}
-                className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl text-xs font-bold bg-zinc-800 hover:bg-zinc-700 active:scale-98 transition-all text-white cursor-pointer shadow-xs border border-zinc-700"
-                title="Export as CSV"
-              >
-                <FileSpreadsheet size={13} />
-                <span>CSV</span>
-              </button>
+              {showExportMenu && (
+                <div className="absolute right-0 mt-1.5 w-44 bg-white dark:bg-[#0F172A] border border-slate-200 dark:border-[#1E293B] rounded-xl shadow-lg p-1.5 z-30">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      exportActivityLogsFile(filteredLogs.map((l) => l.entry), 'csv');
+                      setShowExportMenu(false);
+                    }}
+                    className="w-full px-3 py-2 rounded-lg text-xs font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 flex items-center gap-2 cursor-pointer"
+                  >
+                    <FileSpreadsheet size={14} className="text-emerald-600 dark:text-emerald-400" />
+                    <span>Download CSV</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      exportActivityLogsFile(filteredLogs.map((l) => l.entry), 'json');
+                      setShowExportMenu(false);
+                    }}
+                    className="w-full px-3 py-2 rounded-lg text-xs font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 flex items-center gap-2 cursor-pointer"
+                  >
+                    <FileJson size={14} className="text-blue-600 dark:text-blue-400" />
+                    <span>Download JSON</span>
+                  </button>
+                </div>
+              )}
             </div>
 
-            {logs.length > 0 && (
-              <button
-                type="button"
-                id="clear-logs-btn"
-                onClick={() => setShowClearConfirm(true)}
-                className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl text-xs font-bold bg-rose-500/20 hover:bg-rose-500/30 text-rose-300 border border-rose-500/30 active:scale-98 transition-all cursor-pointer shadow-xs"
-                title="Clear all activity history"
-              >
-                <Trash2 size={13} />
-                <span className="hidden sm:inline">Clear History</span>
-              </button>
-            )}
+            <button
+              type="button"
+              onClick={() => setShowClearConfirm(true)}
+              disabled={logs.length === 0}
+              title="Clear all activity logs"
+              aria-label="Clear all activity logs"
+              className="w-9 h-9 rounded-xl border border-rose-200 dark:border-rose-900/60 bg-rose-50 dark:bg-rose-950/30 hover:bg-rose-100 dark:hover:bg-rose-900/50 text-rose-600 dark:text-rose-400 flex items-center justify-center transition-colors cursor-pointer disabled:opacity-40"
+            >
+              <Trash2 size={16} />
+            </button>
           </div>
         </div>
 
-        {/* Quick Stats Grid */}
-        <div className="grid grid-cols-2 sm:grid-cols-5 gap-3 mt-6 pt-6 border-t border-white/10">
-          <div className="bg-white/5 backdrop-blur-xs rounded-2xl p-3 border border-white/5">
-            <p className="text-[11px] font-semibold text-zinc-400">Total Events</p>
-            <p className="text-xl font-bold text-white mt-0.5">{stats.total}</p>
+        {/* Summary Metrics Strip: 1 col mobile -> 2 col tablet -> 4 col desktop */}
+        <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-3 mt-5 pt-5 border-t border-slate-100 dark:border-[#1E293B]">
+          <div className="px-4 py-3 rounded-xl bg-slate-50 dark:bg-slate-900/60 border border-slate-200/80 dark:border-[#1E293B]">
+            <div className="text-[11px] font-semibold uppercase tracking-wider text-slate-500 dark:text-slate-400">
+              Total Logged Events
+            </div>
+            <div className="text-xl font-bold text-slate-900 dark:text-white mt-1 tabular-nums">
+              {summaryStats.total}
+            </div>
           </div>
-          <div className="bg-white/5 backdrop-blur-xs rounded-2xl p-3 border border-white/5">
-            <p className="text-[11px] font-semibold text-emerald-400">Creations</p>
-            <p className="text-xl font-bold text-white mt-0.5">{stats.creates}</p>
+          <div className="px-4 py-3 rounded-xl bg-slate-50 dark:bg-slate-900/60 border border-slate-200/80 dark:border-[#1E293B]">
+            <div className="text-[11px] font-semibold uppercase tracking-wider text-slate-500 dark:text-slate-400">
+              Today&apos;s Activities
+            </div>
+            <div className="text-xl font-bold text-blue-600 dark:text-blue-400 mt-1 tabular-nums">
+              {summaryStats.today}
+            </div>
           </div>
-          <div className="bg-white/5 backdrop-blur-xs rounded-2xl p-3 border border-white/5">
-            <p className="text-[11px] font-semibold text-blue-400">Updates</p>
-            <p className="text-xl font-bold text-white mt-0.5">{stats.updates}</p>
+          <div className="px-4 py-3 rounded-xl bg-slate-50 dark:bg-slate-900/60 border border-slate-200/80 dark:border-[#1E293B]">
+            <div className="text-[11px] font-semibold uppercase tracking-wider text-slate-500 dark:text-slate-400">
+              Published &amp; Created
+            </div>
+            <div className="text-xl font-bold text-emerald-600 dark:text-emerald-400 mt-1 tabular-nums">
+              {summaryStats.created}
+            </div>
           </div>
-          <div className="bg-white/5 backdrop-blur-xs rounded-2xl p-3 border border-white/5">
-            <p className="text-[11px] font-semibold text-rose-400">Deletions</p>
-            <p className="text-xl font-bold text-white mt-0.5">{stats.deletes}</p>
-          </div>
-          <div className="bg-white/5 backdrop-blur-xs rounded-2xl p-3 border border-white/5 col-span-2 sm:col-span-1">
-            <p className="text-[11px] font-semibold text-purple-400">Settings / Auth</p>
-            <p className="text-xl font-bold text-white mt-0.5">{stats.settings}</p>
+          <div className="px-4 py-3 rounded-xl bg-slate-50 dark:bg-slate-900/60 border border-slate-200/80 dark:border-[#1E293B]">
+            <div className="text-[11px] font-semibold uppercase tracking-wider text-slate-500 dark:text-slate-400">
+              Auth &amp; Settings
+            </div>
+            <div className="text-xl font-bold text-slate-800 dark:text-slate-200 mt-1 tabular-nums">
+              {summaryStats.accountAndSettings}
+            </div>
           </div>
         </div>
       </div>
 
-      {/* Notice Message Toast */}
-      {noticeMessage && (
-        <div className="bg-emerald-50 dark:bg-emerald-950/40 border border-emerald-200 dark:border-emerald-800 text-emerald-800 dark:text-emerald-300 px-4 py-2.5 rounded-2xl text-xs font-semibold flex items-center justify-between shadow-xs">
-          <div className="flex items-center gap-2">
-            <CheckCircle size={15} className="text-emerald-600 dark:text-emerald-400 shrink-0" />
-            <span>{noticeMessage}</span>
-          </div>
-          <button
-            type="button"
-            onClick={() => setNoticeMessage(null)}
-            className="text-emerald-600 hover:text-emerald-900 dark:hover:text-emerald-100 text-xs font-bold"
-          >
-            ✕
-          </button>
-        </div>
-      )}
-
-      {/* Controls: Search & Filters */}
-      <div className="bg-white dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-800 rounded-2xl p-4 shadow-xs space-y-3">
-        <div className="flex flex-col md:flex-row md:items-center justify-between gap-3">
-          {/* Search Bar */}
-          <div className="relative flex-1">
-            <Search size={15} className="absolute left-3.5 top-1/2 -translate-y-1/2 text-zinc-400" />
+      {/* Filter & Search Bar */}
+      <div className="bg-white dark:bg-[#0F172A] rounded-2xl border border-slate-200 dark:border-[#1E293B] p-4 sm:p-5 shadow-xs space-y-3.5">
+        <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-3">
+          {/* Search Input */}
+          <div className="relative md:col-span-2 lg:col-span-1">
+            <Search size={15} className="absolute left-3.5 top-1/2 -translate-y-1/2 text-slate-400" />
             <input
               type="text"
-              id="activity-search-input"
               value={searchQuery}
               onChange={(e) => setSearchQuery(e.target.value)}
-              placeholder="Search activity by title, section, or action..."
-              className="w-full pl-9 pr-8 py-2 bg-zinc-50 dark:bg-zinc-800/80 border border-zinc-200 dark:border-zinc-700 rounded-xl text-xs text-zinc-900 dark:text-zinc-100 placeholder-zinc-400 focus:outline-none focus:ring-2 focus:ring-indigo-500/20 focus:border-indigo-500 transition-all"
+              placeholder="Search description, user, or category..."
+              className="w-full h-10 pl-9 pr-8 text-xs font-medium bg-slate-50 dark:bg-slate-900/70 border border-slate-200 dark:border-[#1E293B] rounded-xl text-slate-900 dark:text-white placeholder:text-slate-400 focus:outline-hidden focus:ring-2 focus:ring-blue-500/40 focus:border-blue-500"
             />
             {searchQuery && (
               <button
                 type="button"
                 onClick={() => setSearchQuery('')}
-                className="absolute right-2.5 top-1/2 -translate-y-1/2 text-zinc-400 hover:text-zinc-600 text-xs font-bold p-1"
+                aria-label="Clear search"
+                className="absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-600 dark:hover:text-slate-200 cursor-pointer"
               >
-                ✕
+                <X size={14} />
               </button>
             )}
           </div>
 
-          {/* Time Filter Tabs */}
-          <div className="flex items-center gap-1 bg-zinc-100 dark:bg-zinc-800 p-1 rounded-xl shrink-0 overflow-x-auto">
-            {(['ALL', 'TODAY', 'WEEK', 'MONTH'] as const).map((tf) => (
-              <button
-                key={tf}
-                type="button"
-                onClick={() => setTimeFilter(tf)}
-                className={`px-3 py-1.5 rounded-lg text-xs font-bold transition-all cursor-pointer whitespace-nowrap ${
-                  timeFilter === tf
-                    ? 'bg-white dark:bg-zinc-700 text-zinc-900 dark:text-white shadow-2xs'
-                    : 'text-zinc-500 hover:text-zinc-900 dark:text-zinc-400 dark:hover:text-white'
-                }`}
-              >
-                {tf === 'ALL' ? 'All Time' : tf === 'TODAY' ? 'Today' : tf === 'WEEK' ? '7 Days' : '30 Days'}
-              </button>
-            ))}
+          {/* Activity Type / Category Filter */}
+          <div className="relative">
+            <Layers size={14} className="absolute left-3.5 top-1/2 -translate-y-1/2 text-slate-400 pointer-events-none" />
+            <select
+              value={selectedCategory}
+              onChange={(e) => setSelectedCategory(e.target.value)}
+              aria-label="Filter by activity category"
+              className="w-full h-10 pl-9 pr-3 text-xs font-semibold bg-slate-50 dark:bg-slate-900/70 border border-slate-200 dark:border-[#1E293B] rounded-xl text-slate-800 dark:text-slate-100 focus:outline-hidden focus:ring-2 focus:ring-blue-500/40 cursor-pointer"
+            >
+              <option value="All">All Activity Categories</option>
+              {ACTIVITY_DISPLAY_CATEGORIES.map((cat) => (
+                <option key={cat} value={cat}>
+                  {cat}
+                </option>
+              ))}
+            </select>
+          </div>
+
+          {/* User Filter */}
+          <div className="relative">
+            <UserIcon size={14} className="absolute left-3.5 top-1/2 -translate-y-1/2 text-slate-400 pointer-events-none" />
+            <select
+              value={selectedUser}
+              onChange={(e) => setSelectedUser(e.target.value)}
+              aria-label="Filter by user"
+              className="w-full h-10 pl-9 pr-3 text-xs font-semibold bg-slate-50 dark:bg-slate-900/70 border border-slate-200 dark:border-[#1E293B] rounded-xl text-slate-800 dark:text-slate-100 focus:outline-hidden focus:ring-2 focus:ring-blue-500/40 cursor-pointer"
+            >
+              <option value="All">All Users</option>
+              {availableUsers.map((u) => (
+                <option key={u.key} value={u.key}>
+                  {u.label}
+                </option>
+              ))}
+            </select>
+          </div>
+
+          {/* Date Range Filter */}
+          <div className="relative">
+            <Calendar size={14} className="absolute left-3.5 top-1/2 -translate-y-1/2 text-slate-400 pointer-events-none" />
+            <select
+              value={dateRangePreset}
+              onChange={(e) => setDateRangePreset(e.target.value as DateRangePreset)}
+              aria-label="Filter by date range"
+              className="w-full h-10 pl-9 pr-3 text-xs font-semibold bg-slate-50 dark:bg-slate-900/70 border border-slate-200 dark:border-[#1E293B] rounded-xl text-slate-800 dark:text-slate-100 focus:outline-hidden focus:ring-2 focus:ring-blue-500/40 cursor-pointer"
+            >
+              <option value="all">All Dates</option>
+              <option value="today">Today</option>
+              <option value="7d">Last 7 Days</option>
+              <option value="30d">Last 30 Days</option>
+              <option value="custom">Custom Date Range</option>
+            </select>
           </div>
         </div>
 
-        {/* Action & Category Filter Chips */}
-        <div className="flex flex-wrap items-center gap-2 pt-2 border-t border-zinc-100 dark:border-zinc-800">
-          <div className="flex items-center gap-1 text-[11px] font-bold text-zinc-400 uppercase tracking-wider mr-1">
-            <Filter size={12} />
-            <span>Action:</span>
+        {/* Custom Date Range Pickers */}
+        {dateRangePreset === 'custom' && (
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-3 pt-2 border-t border-slate-100 dark:border-[#1E293B]">
+            <label className="flex items-center gap-2 text-xs font-medium text-slate-600 dark:text-slate-300">
+              <span className="w-16 shrink-0">From:</span>
+              <input
+                type="date"
+                value={customStartDate}
+                onChange={(e) => setCustomStartDate(e.target.value)}
+                className="flex-1 h-9 px-3 text-xs bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-[#1E293B] rounded-lg text-slate-900 dark:text-white"
+              />
+            </label>
+            <label className="flex items-center gap-2 text-xs font-medium text-slate-600 dark:text-slate-300">
+              <span className="w-16 shrink-0">To:</span>
+              <input
+                type="date"
+                value={customEndDate}
+                onChange={(e) => setCustomEndDate(e.target.value)}
+                className="flex-1 h-9 px-3 text-xs bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-[#1E293B] rounded-lg text-slate-900 dark:text-white"
+              />
+            </label>
           </div>
+        )}
 
-          {[
-            { id: 'ALL', label: 'All Actions' },
-            { id: 'CREATE', label: 'Create' },
-            { id: 'UPDATE', label: 'Update' },
-            { id: 'DELETE', label: 'Delete' },
-            { id: 'SETTINGS', label: 'Settings' },
-            { id: 'SECURITY', label: 'Security' },
-            { id: 'STATUS_CHANGE', label: 'Status' }
-          ].map((act) => (
+        {/* Active Filter Status Bar */}
+        <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-slate-500 dark:text-slate-400">
+          <div className="flex items-center gap-1.5">
+            <Filter size={13} />
+            <span className="tabular-nums">
+              Showing <strong className="text-slate-800 dark:text-slate-200">{visibleLogs.length}</strong> of{' '}
+              <strong className="text-slate-800 dark:text-slate-200">{filteredLogs.length}</strong> matching activities
+            </span>
+          </div>
+          {hasActiveFilters && (
             <button
-              key={act.id}
               type="button"
-              onClick={() => setSelectedAction(act.id)}
-              className={`px-2.5 py-1 rounded-lg text-xs font-semibold transition-colors cursor-pointer ${
-                selectedAction === act.id
-                  ? 'bg-zinc-900 text-white dark:bg-white dark:text-zinc-900'
-                  : 'bg-zinc-100 text-zinc-600 hover:bg-zinc-200 dark:bg-zinc-800 dark:text-zinc-400 dark:hover:bg-zinc-700'
-              }`}
+              onClick={resetFilters}
+              className="inline-flex items-center gap-1 text-xs font-semibold text-blue-600 dark:text-blue-400 hover:underline cursor-pointer"
             >
-              {act.label}
+              <RotateCcw size={12} />
+              <span>Reset Filters</span>
             </button>
-          ))}
-
-          <div className="h-4 w-px bg-zinc-200 dark:bg-zinc-700 mx-1 hidden sm:block" />
-
-          {/* Category Selector */}
-          <select
-            value={selectedCategory}
-            onChange={(e) => setSelectedCategory(e.target.value)}
-            className="px-2.5 py-1 bg-zinc-100 dark:bg-zinc-800 border border-zinc-200 dark:border-zinc-700 rounded-lg text-xs font-semibold text-zinc-700 dark:text-zinc-300 focus:outline-none cursor-pointer"
-          >
-            <option value="ALL">All Categories</option>
-            <option value="Videos">Videos</option>
-            <option value="News">News</option>
-            <option value="Photos">Photos</option>
-            <option value="Polls">Polls</option>
-            <option value="Quizzes">Quizzes</option>
-            <option value="Pages">Pages</option>
-            <option value="Events">Events</option>
-            <option value="Profile">Profile</option>
-            <option value="Security">Security</option>
-          </select>
+          )}
         </div>
       </div>
 
-      {/* Activity Timeline List */}
-      <div className="space-y-3">
-        {loading ? (
-          <div className="bg-white dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-800 rounded-2xl p-12 text-center shadow-xs">
-            <RefreshCw size={24} className="animate-spin text-zinc-400 mx-auto mb-3" />
-            <p className="text-xs font-semibold text-zinc-500">Loading audit history...</p>
-          </div>
-        ) : filteredLogs.length === 0 ? (
-          <div className="bg-white dark:bg-zinc-900 border border-dashed border-zinc-300 dark:border-zinc-800 rounded-2xl p-12 text-center shadow-xs">
-            <History size={36} className="text-zinc-300 dark:text-zinc-600 mx-auto mb-3" />
-            <h3 className="text-sm font-bold text-zinc-900 dark:text-white">No activity records found</h3>
-            <p className="text-xs text-zinc-500 max-w-sm mx-auto mt-1 leading-relaxed">
-              {searchQuery || selectedAction !== 'ALL' || selectedCategory !== 'ALL' || timeFilter !== 'ALL'
-                ? 'No activities match the selected filter criteria. Try clearing filters or resetting the search query.'
-                : 'Your recent actions such as creating content, updating settings, and deleting items will appear here in real-time.'}
+      {/* Main Timeline Container */}
+      <div className="bg-white dark:bg-[#0F172A] rounded-2xl border border-slate-200 dark:border-[#1E293B] shadow-xs overflow-hidden">
+        {!userId ? (
+          <div className="p-12 text-center space-y-2.5">
+            <UserIcon size={36} className="mx-auto text-slate-400" />
+            <h2 className="text-base font-bold text-slate-800 dark:text-slate-100">
+              Sign in to view your Activity Log
+            </h2>
+            <p className="text-xs text-slate-500 dark:text-slate-400 max-w-md mx-auto">
+              Authenticated accounts synchronize recent activity events securely with Firestore.
             </p>
           </div>
+        ) : loading ? (
+          <div className="divide-y divide-slate-100 dark:divide-[#1E293B]">
+            {Array.from({ length: 5 }).map((_, idx) => (
+              <div key={idx} className="p-4 sm:p-5 flex items-start gap-4 animate-pulse">
+                <div className="w-10 h-10 rounded-full bg-slate-200 dark:bg-slate-800 shrink-0" />
+                <div className="flex-1 space-y-2">
+                  <div className="h-3.5 w-48 bg-slate-200 dark:bg-slate-800 rounded" />
+                  <div className="h-3 w-3/4 bg-slate-100 dark:bg-slate-800/70 rounded" />
+                  <div className="h-2.5 w-36 bg-slate-100 dark:bg-slate-800/60 rounded" />
+                </div>
+              </div>
+            ))}
+          </div>
+        ) : error && logs.length === 0 ? (
+          <div className="p-12 text-center space-y-3">
+            <AlertTriangle size={36} className="mx-auto text-rose-500" />
+            <h2 className="text-base font-bold text-slate-900 dark:text-white">
+              Could not load activity log
+            </h2>
+            <p className="text-xs text-slate-500 dark:text-slate-400 max-w-md mx-auto">{error}</p>
+            <button
+              type="button"
+              onClick={handleRefresh}
+              className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-blue-600 hover:bg-blue-700 text-white text-xs font-semibold cursor-pointer"
+            >
+              <RefreshCw size={14} />
+              <span>Retry</span>
+            </button>
+          </div>
+        ) : filteredLogs.length === 0 ? (
+          <div className="p-12 text-center space-y-2.5">
+            <Activity size={36} className="mx-auto text-slate-300 dark:text-slate-600" />
+            <h2 className="text-base font-bold text-slate-800 dark:text-slate-100">
+              {hasActiveFilters ? 'No matching activities found' : 'No recent activities yet'}
+            </h2>
+            <p className="text-xs text-slate-500 dark:text-slate-400 max-w-md mx-auto">
+              {hasActiveFilters
+                ? 'Try clearing your search terms or selecting a broader date range or category.'
+                : 'Actions such as creating content, updating events, publishing products, or signing in will appear here.'}
+            </p>
+            {hasActiveFilters && (
+              <button
+                type="button"
+                onClick={resetFilters}
+                className="mt-2 inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl border border-slate-200 dark:border-[#1E293B] text-xs font-semibold text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 cursor-pointer"
+              >
+                <RotateCcw size={13} />
+                <span>Clear Filters</span>
+              </button>
+            )}
+          </div>
         ) : (
-          <div className="bg-white dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-800 rounded-2xl divide-y divide-zinc-100 dark:divide-zinc-800/60 shadow-xs overflow-hidden">
-            {filteredLogs.map((log) => {
-              const relTime = getRelativeTime(log.timestamp);
-              const exactTime = formatExactDate(log.timestamp);
+          <div className="divide-y divide-slate-100 dark:divide-[#1E293B]">
+            {visibleLogs.map(({ entry, displayCategory, actorName, actorEmail, actorPhoto }) => {
+              const catMeta = getCategoryMeta(displayCategory);
+              const statusMeta = getStatusMeta(entry.status);
+              const formatted = formatDateTimeDisplay(entry.timestamp);
 
               return (
                 <div
-                  key={log.id}
-                  className="p-4 sm:p-5 hover:bg-zinc-50/80 dark:hover:bg-zinc-800/40 transition-colors flex items-start justify-between gap-4"
+                  key={entry.id}
+                  onClick={() => setSelectedLog(entry)}
+                  role="button"
+                  tabIndex={0}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter' || e.key === ' ') {
+                      e.preventDefault();
+                      setSelectedLog(entry);
+                    }
+                  }}
+                  className="p-4 sm:p-5 hover:bg-slate-50/80 dark:hover:bg-slate-800/40 transition-colors cursor-pointer flex flex-col sm:flex-row sm:items-center justify-between gap-3.5"
                 >
+                  {/* Left: User Avatar/Initials + Timeline Body */}
                   <div className="flex items-start gap-3.5 min-w-0 flex-1">
-                    {/* Category Icon Badge */}
-                    <div className="p-2.5 rounded-xl bg-zinc-100 dark:bg-zinc-800 border border-zinc-200/80 dark:border-zinc-700/80 shrink-0 mt-0.5">
-                      {getCategoryIcon(log.category)}
-                    </div>
+                    {actorPhoto ? (
+                      <img
+                        src={actorPhoto}
+                        alt={actorName}
+                        className="w-10 h-10 rounded-full object-cover border border-slate-200 dark:border-slate-700 shrink-0"
+                        onError={(e) => {
+                          (e.currentTarget as HTMLImageElement).style.display = 'none';
+                        }}
+                      />
+                    ) : (
+                      <div className="w-10 h-10 rounded-full bg-slate-900 dark:bg-blue-600 text-white text-xs font-bold flex items-center justify-center shrink-0">
+                        {getInitials(actorName)}
+                      </div>
+                    )}
 
                     <div className="min-w-0 flex-1 space-y-1">
-                      {/* Top Badges Row */}
-                      <div className="flex items-center gap-2 flex-wrap">
-                        {getActionBadge(log.action)}
-
-                        <span className="px-2 py-0.5 rounded-md text-[10px] font-bold uppercase tracking-wider bg-zinc-100 text-zinc-600 dark:bg-zinc-800 dark:text-zinc-300">
-                          {log.category}
+                      <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
+                        <span className="text-xs font-bold text-slate-900 dark:text-white">
+                          {actorName}
                         </span>
-
-                        {log.section && (
-                          <span className="px-2 py-0.5 rounded-md text-[10px] font-semibold bg-zinc-200/70 text-zinc-700 dark:bg-zinc-800 dark:text-zinc-400">
-                            {log.section}
+                        {actorEmail && (
+                          <span className="text-[11px] text-slate-400 dark:text-slate-500 truncate max-w-[200px]">
+                            {actorEmail}
                           </span>
                         )}
-
-                        <span
-                          className="text-[11px] text-zinc-400 font-medium ml-auto shrink-0"
-                          title={exactTime}
-                        >
-                          {relTime}
+                        <span className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-md border text-[11px] font-semibold ${catMeta.badgeClass}`}>
+                          {catMeta.icon}
+                          <span>{displayCategory}</span>
                         </span>
                       </div>
 
-                      {/* Title */}
-                      <h4 className="text-xs sm:text-sm font-bold text-zinc-900 dark:text-white leading-snug">
-                        {log.title}
-                      </h4>
+                      <p className="text-sm font-semibold text-slate-800 dark:text-slate-100 leading-snug">
+                        {entry.title}
+                      </p>
 
-                      {/* Details Snippet */}
-                      {log.details && (
-                        <p className="text-xs text-zinc-600 dark:text-zinc-400 leading-relaxed line-clamp-2">
-                          {log.details}
+                      {entry.details && (
+                        <p className="text-xs text-slate-500 dark:text-slate-400 line-clamp-2">
+                          {entry.details}
                         </p>
                       )}
-
-                      {/* User Attribution */}
-                      <div className="flex items-center gap-3 pt-1 text-[10px] text-zinc-400">
-                        <span>User: {log.userEmail || userEmail || 'Current User'}</span>
-                        <span>&bull;</span>
-                        <span className="font-mono">ID: {log.id.slice(0, 16)}</span>
-                      </div>
                     </div>
                   </div>
 
-                  {/* Right Action: Inspect Detail */}
-                  <button
-                    type="button"
-                    onClick={() => setSelectedLogDetail(log)}
-                    className="p-2 text-zinc-400 hover:text-zinc-700 hover:bg-zinc-100 dark:hover:bg-zinc-800 rounded-xl transition-colors cursor-pointer shrink-0 mt-1"
-                    title="View full audit metadata"
-                  >
-                    <ChevronRight size={16} />
-                  </button>
+                  {/* Right: Date/Time + Status Indicator */}
+                  <div className="flex sm:flex-col items-center sm:items-end justify-between sm:justify-center gap-2 shrink-0 pl-13 sm:pl-0">
+                    <span className={`inline-flex items-center gap-1 px-2.5 py-0.5 rounded-md border text-[11px] font-semibold ${statusMeta.className}`}>
+                      {statusMeta.icon}
+                      <span>{statusMeta.label}</span>
+                    </span>
+                    <div className="text-right text-[11px] text-slate-500 dark:text-slate-400 tabular-nums flex items-center gap-1.5">
+                      <Clock size={12} className="text-slate-400 shrink-0" />
+                      <span>
+                        {formatted.date} · {formatted.time}
+                      </span>
+                    </div>
+                  </div>
                 </div>
               );
             })}
           </div>
         )}
+
+        {/* Load More / Pagination Footer */}
+        {filteredLogs.length > 0 && (hasMore || visibleCount > PAGE_SIZE) && (
+          <div className="px-4 py-3.5 bg-slate-50 dark:bg-slate-900/50 border-t border-slate-100 dark:border-[#1E293B] flex flex-wrap items-center justify-between gap-3">
+            <span className="text-xs text-slate-500 dark:text-slate-400 tabular-nums">
+              Displaying {visibleLogs.length} of {filteredLogs.length} events
+            </span>
+            <div className="flex items-center gap-2">
+              {visibleCount > PAGE_SIZE && (
+                <button
+                  type="button"
+                  onClick={() => setVisibleCount(PAGE_SIZE)}
+                  className="px-3.5 py-1.5 rounded-xl border border-slate-200 dark:border-[#1E293B] bg-white dark:bg-[#0F172A] text-xs font-semibold text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
+                >
+                  Show Less
+                </button>
+              )}
+              {hasMore && (
+                <button
+                  type="button"
+                  onClick={() => setVisibleCount((prev) => prev + PAGE_SIZE)}
+                  className="px-4 py-1.5 rounded-xl bg-blue-600 hover:bg-blue-700 text-white text-xs font-semibold cursor-pointer transition-colors"
+                >
+                  Load More ({Math.min(PAGE_SIZE, filteredLogs.length - visibleCount)} more)
+                </button>
+              )}
+            </div>
+          </div>
+        )}
       </div>
 
-      {/* Audit Detail Modal */}
-      {selectedLogDetail && (
-        <div className="fixed inset-0 z-50 bg-zinc-950/60 backdrop-blur-xs flex items-center justify-center p-4">
-          <div className="w-full max-w-lg bg-white dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-800 rounded-3xl shadow-2xl p-6 relative max-h-[85vh] flex flex-col">
-            <div className="flex items-center justify-between pb-4 border-b border-zinc-200 dark:border-zinc-800 shrink-0">
-              <div className="flex items-center gap-2">
-                <History size={18} className="text-indigo-600" />
-                <h3 className="text-base font-bold text-zinc-900 dark:text-white">Audit Event Details</h3>
+      {/* Activity Detail Modal */}
+      {selectedLog && (
+        <div
+          className="fixed inset-0 z-50 bg-slate-950/60 backdrop-blur-xs flex items-center justify-center p-4"
+          role="dialog"
+          aria-modal="true"
+        >
+          <div className="bg-white dark:bg-[#0F172A] border border-slate-200 dark:border-[#1E293B] rounded-2xl max-w-lg w-full p-5 sm:p-6 shadow-2xl space-y-4">
+            <div className="flex items-start justify-between gap-3">
+              <div>
+                <span className="text-[11px] font-bold uppercase tracking-wider text-blue-600 dark:text-blue-400">
+                  {resolveActivityDisplayCategory(selectedLog)}
+                </span>
+                <h3 className="text-base sm:text-lg font-bold text-slate-900 dark:text-white mt-0.5">
+                  {selectedLog.title}
+                </h3>
               </div>
               <button
                 type="button"
-                onClick={() => setSelectedLogDetail(null)}
-                className="p-1.5 text-zinc-400 hover:text-zinc-700 dark:hover:text-zinc-200 rounded-lg"
+                onClick={() => setSelectedLog(null)}
+                aria-label="Close activity details"
+                className="p-1.5 rounded-lg text-slate-400 hover:text-slate-700 dark:hover:text-white hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
               >
                 <X size={18} />
               </button>
             </div>
 
-            <div className="flex-1 overflow-y-auto py-4 space-y-4 text-xs">
-              <div className="bg-zinc-50 dark:bg-zinc-800/60 p-4 rounded-2xl space-y-2 border border-zinc-200/80 dark:border-zinc-700/80">
-                <div className="flex items-center justify-between">
-                  <span className="text-zinc-400 font-medium">Action:</span>
-                  {getActionBadge(selectedLogDetail.action)}
+            {selectedLog.details && (
+              <div className="p-3.5 rounded-xl bg-slate-50 dark:bg-slate-900/70 border border-slate-200/80 dark:border-[#1E293B] text-xs text-slate-700 dark:text-slate-300 leading-relaxed">
+                {selectedLog.details}
+              </div>
+            )}
+
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs">
+              <div className="p-3 rounded-xl bg-slate-50 dark:bg-slate-900/50 border border-slate-200/70 dark:border-[#1E293B]">
+                <div className="text-slate-400 text-[11px] font-medium">User / Administrator</div>
+                <div className="font-semibold text-slate-900 dark:text-white mt-0.5">
+                  {selectedLog.userName || (selectedLog.userId === userId ? userName : undefined) || resolveActivityActorName(selectedLog)}
                 </div>
-                <div className="flex items-center justify-between">
-                  <span className="text-zinc-400 font-medium">Category:</span>
-                  <span className="font-bold text-zinc-800 dark:text-zinc-200">{selectedLogDetail.category}</span>
-                </div>
-                {selectedLogDetail.section && (
-                  <div className="flex items-center justify-between">
-                    <span className="text-zinc-400 font-medium">Dashboard Section:</span>
-                    <span className="font-bold text-zinc-800 dark:text-zinc-200">{selectedLogDetail.section}</span>
+                {(selectedLog.userEmail || (selectedLog.userId === userId ? userEmail : undefined)) && (
+                  <div className="text-[11px] text-slate-500 dark:text-slate-400 truncate">
+                    {selectedLog.userEmail || userEmail}
                   </div>
                 )}
-                <div className="flex items-center justify-between">
-                  <span className="text-zinc-400 font-medium">Timestamp:</span>
-                  <span className="font-mono text-zinc-700 dark:text-zinc-300">
-                    {formatExactDate(selectedLogDetail.timestamp)}
-                  </span>
-                </div>
-                <div className="flex items-center justify-between">
-                  <span className="text-zinc-400 font-medium">Event ID:</span>
-                  <span className="font-mono text-zinc-700 dark:text-zinc-300">{selectedLogDetail.id}</span>
-                </div>
               </div>
 
-              <div>
-                <p className="font-bold text-zinc-800 dark:text-zinc-200 mb-1">Event Summary:</p>
-                <p className="text-zinc-600 dark:text-zinc-400 bg-zinc-50 dark:bg-zinc-800/40 p-3 rounded-xl border border-zinc-200/60 dark:border-zinc-800">
-                  {selectedLogDetail.title}
-                </p>
+              <div className="p-3 rounded-xl bg-slate-50 dark:bg-slate-900/50 border border-slate-200/70 dark:border-[#1E293B]">
+                <div className="text-slate-400 text-[11px] font-medium">Date &amp; Time</div>
+                <div className="font-semibold text-slate-900 dark:text-white mt-0.5 tabular-nums">
+                  {formatDateTimeDisplay(selectedLog.timestamp).date} · {formatDateTimeDisplay(selectedLog.timestamp).time}
+                </div>
+                {selectedLog.section && (
+                  <div className="text-[11px] text-slate-500 dark:text-slate-400">
+                    Section: {selectedLog.section}
+                  </div>
+                )}
               </div>
-
-              {selectedLogDetail.details && (
-                <div>
-                  <p className="font-bold text-zinc-800 dark:text-zinc-200 mb-1">Additional Details:</p>
-                  <p className="text-zinc-600 dark:text-zinc-400 bg-zinc-50 dark:bg-zinc-800/40 p-3 rounded-xl border border-zinc-200/60 dark:border-zinc-800 whitespace-pre-wrap">
-                    {selectedLogDetail.details}
-                  </p>
-                </div>
-              )}
-
-              {selectedLogDetail.metadata && (
-                <div>
-                  <p className="font-bold text-zinc-800 dark:text-zinc-200 mb-1">Raw Payload Metadata:</p>
-                  <pre className="bg-zinc-950 text-emerald-400 p-3 rounded-xl font-mono text-[11px] overflow-x-auto">
-                    {JSON.stringify(selectedLogDetail.metadata, null, 2)}
-                  </pre>
-                </div>
-              )}
             </div>
 
-            <div className="pt-3 border-t border-zinc-200 dark:border-zinc-800 shrink-0 flex justify-end">
+            <div className="flex items-center justify-end gap-2 pt-2">
+              {selectedLog.section && onNavigateToSection && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    const target = selectedLog.section!;
+                    setSelectedLog(null);
+                    onNavigateToSection(target);
+                  }}
+                  className="px-3.5 py-2 rounded-xl bg-blue-600 hover:bg-blue-700 text-white text-xs font-semibold flex items-center gap-1 cursor-pointer"
+                >
+                  <span>Go to {selectedLog.section}</span>
+                  <ChevronRight size={14} />
+                </button>
+              )}
               <button
                 type="button"
-                onClick={() => setSelectedLogDetail(null)}
-                className="px-4 py-2 bg-zinc-900 text-white dark:bg-white dark:text-zinc-900 rounded-xl text-xs font-bold cursor-pointer"
+                onClick={() => setSelectedLog(null)}
+                className="px-4 py-2 rounded-xl border border-slate-200 dark:border-[#1E293B] text-xs font-semibold text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 cursor-pointer"
               >
                 Close
               </button>
@@ -659,32 +934,41 @@ export const ActivityLogView: React.FC<ActivityLogViewProps> = ({
 
       {/* Clear Confirmation Modal */}
       {showClearConfirm && (
-        <div className="fixed inset-0 z-50 bg-zinc-950/60 backdrop-blur-xs flex items-center justify-center p-4">
-          <div className="w-full max-w-sm bg-white dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-800 rounded-3xl shadow-2xl p-6 space-y-4 text-center">
-            <div className="w-12 h-12 rounded-2xl bg-rose-50 dark:bg-rose-950/40 text-rose-600 dark:text-rose-400 flex items-center justify-center mx-auto border border-rose-200 dark:border-rose-900">
-              <AlertCircle size={24} />
+        <div
+          className="fixed inset-0 z-50 bg-slate-950/60 backdrop-blur-xs flex items-center justify-center p-4"
+          role="dialog"
+          aria-modal="true"
+        >
+          <div className="bg-white dark:bg-[#0F172A] border border-slate-200 dark:border-[#1E293B] rounded-2xl max-w-md w-full p-5 sm:p-6 shadow-2xl space-y-4">
+            <div className="flex items-center gap-3">
+              <div className="w-10 h-10 rounded-xl bg-rose-50 dark:bg-rose-950/50 text-rose-600 dark:text-rose-400 flex items-center justify-center shrink-0">
+                <Trash2 size={18} />
+              </div>
+              <div>
+                <h3 className="text-base font-bold text-slate-900 dark:text-white">
+                  Clear Activity Log?
+                </h3>
+                <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
+                  This will remove all stored activity log entries from your account.
+                </p>
+              </div>
             </div>
-            <div className="space-y-1">
-              <h3 className="text-base font-bold text-zinc-900 dark:text-white">Clear Activity History?</h3>
-              <p className="text-xs text-zinc-500 dark:text-zinc-400 leading-relaxed">
-                This will permanently delete all logged audit events from your dashboard history. This action cannot be undone.
-              </p>
-            </div>
-            <div className="flex items-center gap-2 pt-2">
+
+            <div className="flex items-center justify-end gap-2 pt-2">
               <button
                 type="button"
                 onClick={() => setShowClearConfirm(false)}
-                className="flex-1 py-2.5 bg-zinc-100 hover:bg-zinc-200 dark:bg-zinc-800 dark:hover:bg-zinc-700 text-zinc-700 dark:text-zinc-300 font-bold rounded-xl text-xs transition-colors cursor-pointer"
+                className="px-4 py-2 rounded-xl border border-slate-200 dark:border-[#1E293B] text-xs font-semibold text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 cursor-pointer"
               >
                 Cancel
               </button>
               <button
                 type="button"
-                id="confirm-clear-logs-btn"
                 onClick={handleClearAll}
-                className="flex-1 py-2.5 bg-rose-600 hover:bg-rose-700 text-white font-bold rounded-xl text-xs transition-colors cursor-pointer shadow-xs"
+                disabled={isClearing}
+                className="px-4 py-2 rounded-xl bg-rose-600 hover:bg-rose-700 text-white text-xs font-semibold cursor-pointer disabled:opacity-50"
               >
-                Yes, Clear All
+                {isClearing ? 'Clearing...' : 'Confirm Clear'}
               </button>
             </div>
           </div>

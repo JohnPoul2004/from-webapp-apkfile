@@ -1,36 +1,28 @@
 import React, { useState, useMemo, useEffect, useRef, useCallback } from 'react';
+import { createPortal } from 'react-dom';
 import {
   Play,
   Heart,
-  MessageSquare,
   Share2,
   Trash2,
   Pencil,
   Eye,
   Calendar,
-  Tag,
-  CheckCircle,
-  BarChart3,
-  Sparkles,
-  ExternalLink,
   ShoppingCart,
   Award,
   Clock,
-  Film,
   MoreVertical,
   Copy,
   Check,
   CheckSquare,
-  Square,
-  X,
-  Users
+  Users,
+  AlertTriangle
 } from 'lucide-react';
 import { motion, AnimatePresence } from 'motion/react';
 import { SubTab, DashboardSection } from '../types';
 import { HighlightText } from './HighlightText';
-import { getTagStyle } from '../utils/tagHelper';
 import { getVideoThumbnail } from '../utils/videoHelper';
-import { getRelativeTime, getFormattedCreationDate } from '../utils/dateHelper';
+import { getFormattedCreationDate } from '../utils/dateHelper';
 import { getCategoryThumbnailSvg } from './TopContentBreakdownWidget';
 import { getUserCollaborationRole } from '../utils/collaborationHelper';
 export { ItemCardSkeleton, ItemCardSkeletonGrid } from './ItemCardSkeleton';
@@ -52,6 +44,7 @@ export interface ItemCardProps {
   onSelect?: (item: any) => void;
   onSelectTag?: (tag: string) => void;
   onAddToCart?: (item: any) => void;
+  onNotice?: (message: string) => void;
   getDeleteLabel?: (tab: SubTab) => string;
   isSelectionMode?: boolean;
   selectable?: boolean;
@@ -64,7 +57,6 @@ export default function ItemCard({
   item,
   activeTab,
   activeSubTab,
-  activeSection,
   currentUser,
   searchQuery = '',
   searchTerm = '',
@@ -77,7 +69,7 @@ export default function ItemCard({
   onSelect,
   onSelectTag,
   onAddToCart,
-  getDeleteLabel,
+  onNotice,
   isSelectionMode = false,
   selectable = false,
   isSelected = false,
@@ -91,63 +83,162 @@ export default function ItemCard({
   const [isHovered, setIsHovered] = useState(false);
   const [localMenuOpen, setLocalMenuOpen] = useState(false);
   const [copied, setCopied] = useState(false);
-  const menuRef = useRef<HTMLDivElement>(null);
+  const [sharedFeedback, setSharedFeedback] = useState(false);
+  const [showDeleteConfirm, setShowDeleteConfirm] = useState(false);
 
-  const isMenuOpen = activeMenuId !== undefined && activeMenuId !== null
-    ? activeMenuId === item?.id
-    : localMenuOpen;
+  const moreBtnRef = useRef<HTMLButtonElement | null>(null);
+  const menuRef = useRef<HTMLDivElement | null>(null);
+  const [menuPos, setMenuPos] = useState<{ top: number; left: number; openUp: boolean } | null>(null);
+
+  const isMenuOpen =
+    activeMenuId !== undefined && activeMenuId !== null
+      ? activeMenuId === item?.id
+      : localMenuOpen;
+
+  const updateMenuPosition = useCallback(() => {
+    if (!moreBtnRef.current || typeof window === 'undefined') return;
+    const rect = moreBtnRef.current.getBoundingClientRect();
+    const menuWidth = 208;
+    const estimatedHeight = 250;
+    const viewportW = window.innerWidth;
+    const viewportH = window.innerHeight;
+
+    const openUp = rect.bottom + estimatedHeight > viewportH - 12 && rect.top > estimatedHeight;
+    const top = openUp ? Math.max(12, rect.top - 8) : Math.min(viewportH - 12, rect.bottom + 8);
+    const idealLeft = rect.right - menuWidth;
+    const left = Math.max(12, Math.min(idealLeft, viewportW - menuWidth - 12));
+
+    setMenuPos({ top, left, openUp });
+  }, []);
 
   const toggleMenu = (e: React.MouseEvent) => {
     e.stopPropagation();
+    if (!isMenuOpen) {
+      updateMenuPosition();
+    }
     if (setActiveMenuId) {
       setActiveMenuId(isMenuOpen ? null : item?.id || null);
     } else {
-      setLocalMenuOpen(!localMenuOpen);
+      setLocalMenuOpen((prev) => !prev);
     }
   };
 
-  const closeMenu = () => {
+  const closeMenu = useCallback(() => {
     if (setActiveMenuId) {
       setActiveMenuId(null);
     }
     setLocalMenuOpen(false);
-  };
+  }, [setActiveMenuId]);
 
   useEffect(() => {
+    if (!isMenuOpen) return;
+    updateMenuPosition();
+
     const handleClickOutside = (event: MouseEvent) => {
-      if (menuRef.current && !menuRef.current.contains(event.target as Node)) {
+      const target = event.target as Node;
+      const inMenu = menuRef.current?.contains(target);
+      const inBtn = moreBtnRef.current?.contains(target);
+      if (!inMenu && !inBtn) {
         closeMenu();
       }
     };
+
     const handleKeyDown = (event: KeyboardEvent) => {
       if (event.key === 'Escape') {
         closeMenu();
+        moreBtnRef.current?.focus();
       }
     };
-    if (isMenuOpen) {
-      document.addEventListener('mousedown', handleClickOutside);
-      document.addEventListener('keydown', handleKeyDown);
-    }
+
+    const handleViewportChange = () => {
+      updateMenuPosition();
+    };
+
+    document.addEventListener('mousedown', handleClickOutside);
+    document.addEventListener('keydown', handleKeyDown);
+    window.addEventListener('resize', handleViewportChange);
+    window.addEventListener('scroll', handleViewportChange, true);
+
     return () => {
       document.removeEventListener('mousedown', handleClickOutside);
       document.removeEventListener('keydown', handleKeyDown);
+      window.removeEventListener('resize', handleViewportChange);
+      window.removeEventListener('scroll', handleViewportChange, true);
     };
-  }, [isMenuOpen]);
+  }, [isMenuOpen, closeMenu, updateMenuPosition]);
+
+  useEffect(() => {
+    if (!showDeleteConfirm) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setShowDeleteConfirm(false);
+    };
+    document.addEventListener('keydown', onKeyDown);
+    return () => document.removeEventListener('keydown', onKeyDown);
+  }, [showDeleteConfirm]);
+
+  const getShareUrl = () => {
+    const directUrl = item?.url || item?.videoUrl || item?.mediaLink;
+    if (directUrl && typeof directUrl === 'string' && directUrl.trim().length > 0) {
+      return directUrl.trim();
+    }
+    if (typeof window !== 'undefined') {
+      const url = new URL(window.location.href);
+      if (item?.id) url.searchParams.set('item', String(item.id));
+      return url.toString();
+    }
+    return '';
+  };
 
   const handleCopyLink = (e: React.MouseEvent) => {
     e.stopPropagation();
-    const copyText = item?.url || item?.videoUrl || item?.mediaLink || window.location.href;
+    const copyText = getShareUrl();
     navigator.clipboard?.writeText(copyText).then(() => {
       setCopied(true);
-      setTimeout(() => setCopied(false), 2000);
+      onNotice?.('Link copied to clipboard.');
+      setTimeout(() => {
+        setCopied(false);
+        closeMenu();
+      }, 650);
     });
   };
 
-  const imgRef = useRef<HTMLImageElement>(null);
+  const handleShare = async (e: React.MouseEvent) => {
+    e.stopPropagation();
+    const shareUrl = getShareUrl();
+    const shareTitle = item?.title || 'Shared Content';
+    try {
+      if (typeof navigator !== 'undefined' && navigator.share) {
+        await navigator.share({
+          title: shareTitle,
+          text: item?.description || shareTitle,
+          url: shareUrl
+        });
+        closeMenu();
+        return;
+      }
+    } catch (err: any) {
+      if (err?.name === 'AbortError') {
+        closeMenu();
+        return;
+      }
+    }
 
-  // Robust thumbnail / cover photo resolution
+    try {
+      await navigator.clipboard?.writeText(`${shareTitle} — ${shareUrl}`);
+      setSharedFeedback(true);
+      onNotice?.(`Share link for "${shareTitle}" copied to clipboard.`);
+      setTimeout(() => {
+        setSharedFeedback(false);
+        closeMenu();
+      }, 750);
+    } catch {
+      closeMenu();
+    }
+  };
+
+  const imgRef = useRef<HTMLImageElement | null>(null);
+
   const resolvedThumbnail = useMemo(() => {
-    // 1. Direct photo / cover photo fields
     if (item?.coverPhoto && typeof item.coverPhoto === 'string' && item.coverPhoto.trim().length > 0) {
       return item.coverPhoto.trim();
     }
@@ -193,12 +284,10 @@ export default function ItemCard({
       return item.quiz.coverPhoto.trim();
     }
 
-    // 2. Video thumbnail detection from videoUrl, url, or mediaLink
     const vidUrl = item?.videoUrl || item?.url || item?.mediaLink || item?.embedUrl;
     const detected = getVideoThumbnail(vidUrl, item?.coverPhoto);
     if (detected) return detected;
 
-    // 3. Category Fallback SVG
     return getCategoryThumbnailSvg(currentTab, item?.title || currentTab, item?.id || '');
   }, [item, currentTab]);
 
@@ -216,7 +305,6 @@ export default function ItemCard({
     if (resolvedThumbnail.startsWith('data:image/') || resolvedThumbnail.startsWith('blob:')) {
       setImgLoaded(true);
     } else {
-      // Check if image is already cached
       const img = new Image();
       img.src = resolvedThumbnail;
       if (img.complete && img.naturalWidth > 0) {
@@ -227,7 +315,6 @@ export default function ItemCard({
     }
   }, [resolvedThumbnail]);
 
-  // Check if image is already cached or completed via ref
   const handleImageRef = useCallback((node: HTMLImageElement | null) => {
     imgRef.current = node;
     if (node && node.complete && node.naturalWidth > 0) {
@@ -235,7 +322,6 @@ export default function ItemCard({
     }
   }, []);
 
-  // Fast fail-safe timer: ensure skeleton doesn't stay stuck if image takes too long or fails silently
   useEffect(() => {
     if (imgLoaded) return;
     const timer = setTimeout(() => {
@@ -249,6 +335,31 @@ export default function ItemCard({
   const canDelete = !currentUser || collabRole === 'Owner';
   const collabCount = Array.isArray(item?.collaborators) ? item.collaborators.length : 0;
 
+  const isVideoContent =
+    currentTab === 'Videos' ||
+    currentTab === 'Shorts' ||
+    Boolean(item?.videoUrl && typeof item.videoUrl === 'string' && item.videoUrl.trim().length > 0);
+
+  const videoDuration =
+    typeof item?.duration === 'string' && item.duration.trim().length > 0
+      ? item.duration.trim()
+      : null;
+
+  const contentTypeLabel =
+    currentTab === 'Quizzes'
+      ? 'Quiz'
+      : currentTab === 'Videos'
+      ? 'Video'
+      : currentTab === 'Shorts'
+      ? 'Short'
+      : currentTab === 'Photos'
+      ? 'Photo'
+      : currentTab === 'Polls'
+      ? 'Poll'
+      : currentTab === 'Products'
+      ? 'Product'
+      : currentTab;
+
   const handleLikeClick = (e: React.MouseEvent) => {
     e.stopPropagation();
     const newCount = isLiked ? likeCount - 1 : likeCount + 1;
@@ -259,947 +370,773 @@ export default function ItemCard({
     }
   };
 
-  // Original creation date only (Relative time + exact timestamp tooltip)
   const creationDateInfo = useMemo(() => {
-    const rawCreationDate = item?.createdAt ?? item?.created_at;
+    const rawCreationDate =
+      item?.publishedAt ?? item?.createdAt ?? item?.created_at ?? item?.updatedAt;
     if (!rawCreationDate) return null;
     return getFormattedCreationDate(rawCreationDate);
-  }, [item?.createdAt, item?.created_at]);
+  }, [item?.publishedAt, item?.createdAt, item?.created_at, item?.updatedAt]);
 
   const getTabBadgeColor = () => {
     switch (currentTab) {
-      case 'Videos': return 'bg-rose-500/20 text-rose-300 border-rose-500/30';
-      case 'Showbiz News': return 'bg-amber-500/20 text-amber-300 border-amber-500/30';
-      case 'Photos': return 'bg-emerald-500/20 text-emerald-300 border-emerald-500/30';
-      case 'Polls': return 'bg-blue-500/20 text-blue-300 border-blue-500/30';
-      case 'Quizzes': return 'bg-purple-500/20 text-purple-300 border-purple-500/30';
-      case 'Shorts': return 'bg-pink-500/20 text-pink-300 border-pink-500/30';
-      case 'Products': return 'bg-indigo-500/20 text-indigo-300 border-indigo-500/30';
-      default: return 'bg-zinc-800 text-zinc-300 border-zinc-700';
+      case 'Videos':
+        return 'bg-blue-50 text-blue-700 border-blue-200/80 dark:bg-blue-500/15 dark:text-blue-300 dark:border-blue-500/30';
+      case 'Showbiz News':
+        return 'bg-amber-50 text-amber-700 border-amber-200/80 dark:bg-amber-500/15 dark:text-amber-300 dark:border-amber-500/30';
+      case 'Photos':
+        return 'bg-emerald-50 text-emerald-700 border-emerald-200/80 dark:bg-emerald-500/15 dark:text-emerald-300 dark:border-emerald-500/30';
+      case 'Polls':
+        return 'bg-sky-50 text-sky-700 border-sky-200/80 dark:bg-sky-500/15 dark:text-sky-300 dark:border-sky-500/30';
+      case 'Quizzes':
+        return 'bg-violet-50 text-violet-700 border-violet-200/80 dark:bg-violet-500/15 dark:text-violet-300 dark:border-violet-500/30';
+      case 'Shorts':
+        return 'bg-rose-50 text-rose-700 border-rose-200/80 dark:bg-rose-500/15 dark:text-rose-300 dark:border-rose-500/30';
+      case 'Products':
+        return 'bg-indigo-50 text-indigo-700 border-indigo-200/80 dark:bg-indigo-500/15 dark:text-indigo-300 dark:border-indigo-500/30';
+      default:
+        return 'bg-slate-100 text-slate-700 border-slate-200 dark:bg-[#111827] dark:text-[#F9FAFB] dark:border-[#374151]';
     }
   };
 
-  const renderMoreOptionsMenu = (placement: 'top' | 'bottom' = 'bottom') => (
-    <AnimatePresence>
-      {isMenuOpen && (
-        <>
-          {/* MOBILE (<640px): Full-width Bottom Sheet with Backdrop & Spring Slide-Up Transform */}
-          <div className="sm:hidden fixed inset-0 z-[100] flex flex-col justify-end">
-            <motion.div
-              initial={{ opacity: 0 }}
-              animate={{ opacity: 1 }}
-              exit={{ opacity: 0 }}
-              transition={{ duration: 0.2 }}
+  const renderMoreOptionsMenu = () => {
+    if (!isMenuOpen || !menuPos || typeof document === 'undefined') return null;
+
+    return createPortal(
+      <AnimatePresence>
+        <motion.div
+          ref={menuRef}
+          initial={{ opacity: 0, scale: 0.95, y: menuPos.openUp ? 4 : -4 }}
+          animate={{ opacity: 1, scale: 1, y: 0 }}
+          exit={{ opacity: 0, scale: 0.95, y: menuPos.openUp ? 4 : -4 }}
+          transition={{ duration: 0.15, ease: [0.16, 1, 0.3, 1] }}
+          style={{
+            position: 'fixed',
+            top: menuPos.top,
+            left: menuPos.left,
+            transform: menuPos.openUp ? 'translateY(-100%)' : undefined,
+            zIndex: 90
+          }}
+          onClick={(e) => e.stopPropagation()}
+          className="w-52 rounded-xl bg-white dark:bg-[#1F2937] border border-[#E5E7EB] dark:border-[#374151] p-1.5 shadow-2xl text-xs flex flex-col gap-0.5"
+          role="menu"
+          aria-label="More options"
+        >
+          <button
+            type="button"
+            role="menuitem"
+            onClick={(e) => {
+              e.stopPropagation();
+              closeMenu();
+              onSelect?.(item);
+            }}
+            className="w-full px-2.5 py-2 rounded-lg text-left text-[#111827] dark:text-[#F9FAFB] hover:bg-[#F3F4F6] dark:hover:bg-[#273449] flex items-center gap-2.5 font-medium transition-colors cursor-pointer"
+          >
+            <Eye size={14} className="text-[#6B7280] dark:text-[#9CA3AF] shrink-0" />
+            <span>View Details</span>
+          </button>
+
+          {canEdit && onEdit && (
+            <button
+              type="button"
+              role="menuitem"
               onClick={(e) => {
                 e.stopPropagation();
                 closeMenu();
+                onEdit(item);
               }}
-              className="fixed inset-0 bg-black/75 backdrop-blur-xs"
-              aria-hidden="true"
-            />
-            <motion.div
-              ref={menuRef}
-              initial={{ y: '100%', opacity: 0.6 }}
-              animate={{ y: 0, opacity: 1 }}
-              exit={{ y: '100%', opacity: 0 }}
-              transition={{ type: 'spring', damping: 28, stiffness: 320 }}
-              onClick={(e) => e.stopPropagation()}
-              className="relative z-10 w-full max-h-[85vh] overflow-y-auto bg-zinc-900 border-t border-zinc-800 rounded-t-3xl p-4 shadow-2xl flex flex-col gap-2.5"
-              role="dialog"
-              aria-modal="true"
-              aria-label="More options"
+              className="w-full px-2.5 py-2 rounded-lg text-left text-[#111827] dark:text-[#F9FAFB] hover:bg-[#F3F4F6] dark:hover:bg-[#273449] flex items-center gap-2.5 font-medium transition-colors cursor-pointer"
             >
-              <div className="w-12 h-1 bg-zinc-700/80 rounded-full mx-auto shrink-0 mb-1" />
+              <Pencil size={14} className="text-[#3B82F6] shrink-0" />
+              <span>Edit</span>
+            </button>
+          )}
 
-              {/* Item Header */}
-              <div className="flex items-center gap-3 pb-2.5 border-b border-zinc-800/80">
-                <div className="relative w-11 h-11 rounded-xl bg-zinc-950 overflow-hidden shrink-0 border border-zinc-800">
-                  <img src={imgSrc} alt="" className="w-full h-full object-cover" />
-                </div>
-                <div className="flex-1 min-w-0">
-                  <div className="flex items-center gap-1.5 mb-0.5">
-                    <span className={`px-1.5 py-0.5 rounded text-[9px] font-bold border ${getTabBadgeColor()}`}>
-                      {currentTab}
-                    </span>
-                    {creationDateInfo && (
-                      <span className="text-[10px] text-zinc-400">
-                        {creationDateInfo.relativeText}
-                      </span>
-                    )}
-                  </div>
-                  <h4 className="text-xs font-bold text-white truncate">
-                    {item?.title || 'Untitled Content'}
-                  </h4>
-                </div>
-                <button
-                  type="button"
-                  onClick={(e) => {
-                    e.stopPropagation();
-                    closeMenu();
-                  }}
-                  className="w-8 h-8 rounded-full bg-zinc-800 text-zinc-400 hover:text-white flex items-center justify-center cursor-pointer transition-colors"
-                  aria-label="Close options"
-                >
-                  <X size={15} />
-                </button>
-              </div>
+          <button
+            type="button"
+            role="menuitem"
+            onClick={handleCopyLink}
+            className="w-full px-2.5 py-2 rounded-lg text-left text-[#111827] dark:text-[#F9FAFB] hover:bg-[#F3F4F6] dark:hover:bg-[#273449] flex items-center gap-2.5 font-medium transition-colors cursor-pointer"
+          >
+            {copied ? (
+              <>
+                <Check size={14} className="text-emerald-500 shrink-0" />
+                <span className="text-emerald-600 dark:text-emerald-400 font-semibold">Link Copied!</span>
+              </>
+            ) : (
+              <>
+                <Copy size={14} className="text-[#6B7280] dark:text-[#9CA3AF] shrink-0" />
+                <span>Copy Link</span>
+              </>
+            )}
+          </button>
 
-              {/* Actions List */}
-              <div className="flex flex-col gap-1 text-xs font-medium">
-                <button
-                  type="button"
-                  onClick={(e) => {
-                    e.stopPropagation();
-                    closeMenu();
-                    if (onSelect) onSelect(item);
-                  }}
-                  className="w-full px-3 py-2.5 rounded-xl text-left text-zinc-200 hover:text-white hover:bg-zinc-800/80 active:bg-zinc-800 flex items-center gap-3 cursor-pointer transition-colors"
-                >
-                  <div className="w-7 h-7 rounded-lg bg-zinc-800 flex items-center justify-center text-zinc-400 shrink-0">
-                    <Eye size={15} />
-                  </div>
-                  <div className="flex-1">
-                    <div className="font-bold text-white">View Details</div>
-                    <div className="text-[10px] text-zinc-400">Open full content popup and viewer</div>
-                  </div>
-                </button>
+          <button
+            type="button"
+            role="menuitem"
+            onClick={handleShare}
+            className="w-full px-2.5 py-2 rounded-lg text-left text-[#111827] dark:text-[#F9FAFB] hover:bg-[#F3F4F6] dark:hover:bg-[#273449] flex items-center gap-2.5 font-medium transition-colors cursor-pointer"
+          >
+            {sharedFeedback ? (
+              <>
+                <Check size={14} className="text-emerald-500 shrink-0" />
+                <span className="text-emerald-600 dark:text-emerald-400 font-semibold">Ready to Share!</span>
+              </>
+            ) : (
+              <>
+                <Share2 size={14} className="text-[#6B7280] dark:text-[#9CA3AF] shrink-0" />
+                <span>Share</span>
+              </>
+            )}
+          </button>
 
-                {selectable && onToggleSelect && (
-                  <button
-                    type="button"
-                    onClick={(e) => {
-                      e.stopPropagation();
-                      closeMenu();
-                      onToggleSelect(item, e);
-                    }}
-                    className="w-full px-3 py-2.5 rounded-xl text-left text-zinc-200 hover:text-white hover:bg-zinc-800/80 active:bg-zinc-800 flex items-center gap-3 cursor-pointer transition-colors"
-                  >
-                    <div className="w-7 h-7 rounded-lg bg-zinc-800 flex items-center justify-center text-[#3895CF] shrink-0">
-                      <CheckSquare size={15} />
-                    </div>
-                    <div className="flex-1">
-                      <div className="font-bold text-white">
-                        {isSelected ? 'Deselect Item' : 'Select for Bulk Edit'}
-                      </div>
-                      <div className="text-[10px] text-zinc-400">
-                        {isSelected ? 'Remove from active selection' : 'Add to batch actions'}
-                      </div>
-                    </div>
-                  </button>
-                )}
+          {selectable && onToggleSelect && (
+            <button
+              type="button"
+              role="menuitem"
+              onClick={(e) => {
+                e.stopPropagation();
+                closeMenu();
+                onToggleSelect(item, e);
+              }}
+              className="w-full px-2.5 py-2 rounded-lg text-left text-[#111827] dark:text-[#F9FAFB] hover:bg-[#F3F4F6] dark:hover:bg-[#273449] flex items-center gap-2.5 font-medium transition-colors cursor-pointer"
+            >
+              <CheckSquare size={14} className="text-[#3B82F6] shrink-0" />
+              <span>{isSelected ? 'Deselect Item' : 'Select for Bulk Edit'}</span>
+            </button>
+          )}
 
-                <button
-                  type="button"
-                  onClick={handleCopyLink}
-                  className="w-full px-3 py-2.5 rounded-xl text-left text-zinc-200 hover:text-white hover:bg-zinc-800/80 active:bg-zinc-800 flex items-center gap-3 cursor-pointer transition-colors"
-                >
-                  <div className="w-7 h-7 rounded-lg bg-zinc-800 flex items-center justify-center text-zinc-400 shrink-0">
-                    {copied ? <Check size={15} className="text-emerald-400" /> : <Copy size={15} />}
-                  </div>
-                  <div className="flex-1">
-                    <div className={`font-bold ${copied ? 'text-emerald-400' : 'text-white'}`}>
-                      {copied ? 'Link Copied to Clipboard!' : 'Copy Link'}
-                    </div>
-                    <div className="text-[10px] text-zinc-400">Copy direct media link</div>
-                  </div>
-                </button>
+          {currentTab === 'Products' && onAddToCart && (
+            <button
+              type="button"
+              role="menuitem"
+              onClick={(e) => {
+                e.stopPropagation();
+                closeMenu();
+                onAddToCart(item);
+              }}
+              className="w-full px-2.5 py-2 rounded-lg text-left text-indigo-600 dark:text-indigo-300 hover:bg-[#F3F4F6] dark:hover:bg-[#273449] flex items-center gap-2.5 font-medium transition-colors cursor-pointer"
+            >
+              <ShoppingCart size={14} className="shrink-0" />
+              <span>Add to Cart</span>
+            </button>
+          )}
 
-                {currentTab === 'Products' && onAddToCart && (
-                  <button
-                    type="button"
-                    onClick={(e) => {
-                      e.stopPropagation();
-                      closeMenu();
-                      onAddToCart(item);
-                    }}
-                    className="w-full px-3 py-2.5 rounded-xl text-left text-indigo-300 hover:text-indigo-200 hover:bg-indigo-950/40 active:bg-indigo-950/60 flex items-center gap-3 cursor-pointer transition-colors"
-                  >
-                    <div className="w-7 h-7 rounded-lg bg-indigo-950/60 border border-indigo-500/30 flex items-center justify-center text-indigo-400 shrink-0">
-                      <ShoppingCart size={15} />
-                    </div>
-                    <div className="flex-1">
-                      <div className="font-bold text-indigo-200">Add to Shopping Cart</div>
-                      <div className="text-[10px] text-indigo-400/80">Include in product order</div>
-                    </div>
-                  </button>
-                )}
-
-                {canEdit && onEdit && (
-                  <button
-                    type="button"
-                    onClick={(e) => {
-                      e.stopPropagation();
-                      closeMenu();
-                      onEdit(item);
-                    }}
-                    className="w-full px-3 py-2.5 rounded-xl text-left text-amber-300 hover:text-amber-200 hover:bg-amber-950/40 active:bg-amber-950/60 flex items-center gap-3 cursor-pointer transition-colors"
-                  >
-                    <div className="w-7 h-7 rounded-lg bg-amber-950/60 border border-amber-500/30 flex items-center justify-center text-amber-400 shrink-0">
-                      <Pencil size={15} />
-                    </div>
-                    <div className="flex-1">
-                      <div className="font-bold text-amber-200">
-                        Edit {currentTab === 'Products' ? 'Product' : 'Item'}
-                      </div>
-                      <div className="text-[10px] text-amber-400/80">Modify title, metadata, or settings</div>
-                    </div>
-                  </button>
-                )}
-
-                {canDelete && onDelete && (
-                  <button
-                    type="button"
-                    onClick={(e) => {
-                      e.stopPropagation();
-                      closeMenu();
-                      onDelete(item);
-                    }}
-                    className="w-full px-3 py-2.5 rounded-xl text-left text-rose-400 hover:text-rose-300 hover:bg-rose-950/40 active:bg-rose-950/60 flex items-center gap-3 cursor-pointer transition-colors border-t border-zinc-800/80 mt-1 pt-2.5"
-                  >
-                    <div className="w-7 h-7 rounded-lg bg-rose-950/60 border border-rose-500/30 flex items-center justify-center text-rose-400 shrink-0">
-                      <Trash2 size={15} />
-                    </div>
-                    <div className="flex-1">
-                      <div className="font-bold text-rose-300">Move to Deleted</div>
-                      <div className="text-[10px] text-rose-400/80">Soft delete item with restore option</div>
-                    </div>
-                  </button>
-                )}
-              </div>
-
-              {/* Cancel Button */}
+          {canDelete && onDelete && (
+            <>
+              <div className="my-1 border-t border-[#E5E7EB] dark:border-[#374151]" role="separator" />
               <button
                 type="button"
+                role="menuitem"
                 onClick={(e) => {
                   e.stopPropagation();
                   closeMenu();
+                  setShowDeleteConfirm(true);
                 }}
-                className="w-full py-2.5 rounded-xl bg-zinc-800 hover:bg-zinc-700 active:bg-zinc-600 text-zinc-300 font-bold text-xs cursor-pointer transition-colors mt-0.5"
+                className="w-full px-2.5 py-2 rounded-lg text-left text-rose-600 dark:text-rose-400 hover:bg-rose-50 dark:hover:bg-rose-500/15 flex items-center gap-2.5 font-medium transition-colors cursor-pointer"
               >
-                Cancel
+                <Trash2 size={14} className="shrink-0" />
+                <span>Delete</span>
               </button>
-            </motion.div>
+            </>
+          )}
+        </motion.div>
+      </AnimatePresence>,
+      document.body
+    );
+  };
+
+  const renderDeleteConfirmDialog = () => {
+    if (!showDeleteConfirm || typeof document === 'undefined') return null;
+
+    return createPortal(
+      <div
+        className="fixed inset-0 z-[110] bg-black/60 backdrop-blur-xs flex items-center justify-center p-4"
+        onClick={(e) => {
+          e.stopPropagation();
+          setShowDeleteConfirm(false);
+        }}
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby={`delete-dialog-title-${item?.id}`}
+      >
+        <motion.div
+          initial={{ opacity: 0, scale: 0.96, y: 8 }}
+          animate={{ opacity: 1, scale: 1, y: 0 }}
+          transition={{ duration: 0.16, ease: [0.16, 1, 0.3, 1] }}
+          onClick={(e) => e.stopPropagation()}
+          className="w-full max-w-sm rounded-2xl bg-white dark:bg-[#1F2937] border border-[#E5E7EB] dark:border-[#374151] p-5 shadow-2xl space-y-4"
+        >
+          <div className="flex items-start gap-3">
+            <div className="w-10 h-10 rounded-xl bg-rose-100 dark:bg-rose-500/15 text-rose-600 dark:text-rose-400 flex items-center justify-center shrink-0">
+              <AlertTriangle size={20} />
+            </div>
+            <div className="min-w-0 flex-1">
+              <h4
+                id={`delete-dialog-title-${item?.id}`}
+                className="text-sm font-bold text-[#111827] dark:text-[#F9FAFB]"
+              >
+                Delete {contentTypeLabel}?
+              </h4>
+              <p className="text-xs text-[#6B7280] dark:text-[#9CA3AF] mt-1 leading-relaxed">
+                Are you sure you want to delete{' '}
+                <span className="font-semibold text-[#111827] dark:text-[#F9FAFB]">
+                  &ldquo;{item?.title || 'Untitled Content'}&rdquo;
+                </span>
+                ? It will be moved to Trash where it can be restored within 100 days.
+              </p>
+            </div>
           </div>
 
-          {/* TABLET (640px-1024px) & LAPTOP (1024px+): Floating Anchored Popover with smooth scale/fade transform */}
-          <motion.div
-            ref={menuRef}
-            initial={{ opacity: 0, scale: 0.94, y: placement === 'bottom' ? 6 : -6 }}
-            animate={{ opacity: 1, scale: 1, y: 0 }}
-            exit={{ opacity: 0, scale: 0.94, y: placement === 'bottom' ? 6 : -6 }}
-            transition={{ duration: 0.15, ease: [0.16, 1, 0.3, 1] }}
-            onClick={(e) => e.stopPropagation()}
-            className={`hidden sm:flex absolute right-0 z-50 w-52 md:w-56 rounded-2xl bg-zinc-900/98 backdrop-blur-xl border border-zinc-800 p-1.5 shadow-2xl text-xs flex-col gap-0.5 ${
-              placement === 'bottom'
-                ? 'bottom-full mb-2 origin-bottom-right'
-                : 'top-full mt-2 origin-top-right'
-            }`}
-            role="menu"
-            aria-label="More options"
-          >
+          <div className="flex items-center justify-end gap-2 pt-1">
             <button
               type="button"
               onClick={(e) => {
                 e.stopPropagation();
-                closeMenu();
-                if (onSelect) onSelect(item);
+                setShowDeleteConfirm(false);
               }}
-              className="w-full px-2.5 py-2 rounded-xl text-left text-zinc-300 hover:text-white hover:bg-zinc-800/80 flex items-center gap-2 transition-colors cursor-pointer"
+              className="px-3.5 py-2 rounded-xl text-xs font-semibold bg-[#F3F4F6] hover:bg-[#E5E7EB] dark:bg-[#111827] dark:hover:bg-[#273449] text-[#111827] dark:text-[#F9FAFB] border border-[#E5E7EB] dark:border-[#374151] transition-colors cursor-pointer"
             >
-              <Eye size={13} className="text-zinc-400 shrink-0" />
-              <span>View Details</span>
+              Cancel
             </button>
-
-            {selectable && onToggleSelect && (
-              <button
-                type="button"
-                onClick={(e) => {
-                  e.stopPropagation();
-                  closeMenu();
-                  onToggleSelect(item, e);
-                }}
-                className="w-full px-2.5 py-2 rounded-xl text-left text-zinc-300 hover:text-white hover:bg-zinc-800/80 flex items-center gap-2 transition-colors cursor-pointer"
-              >
-                <CheckSquare size={13} className="text-[#3895CF] shrink-0" />
-                <span>{isSelected ? 'Deselect Item' : 'Select for Bulk Edit'}</span>
-              </button>
-            )}
-
             <button
               type="button"
-              onClick={handleCopyLink}
-              className="w-full px-2.5 py-2 rounded-xl text-left text-zinc-300 hover:text-white hover:bg-zinc-800/80 flex items-center gap-2 transition-colors cursor-pointer"
+              onClick={(e) => {
+                e.stopPropagation();
+                setShowDeleteConfirm(false);
+                onDelete?.(item);
+              }}
+              className="px-3.5 py-2 rounded-xl text-xs font-semibold bg-rose-600 hover:bg-rose-700 text-white shadow-xs transition-colors cursor-pointer"
             >
-              {copied ? (
-                <>
-                  <Check size={13} className="text-emerald-400 shrink-0" />
-                  <span className="text-emerald-400 font-semibold">Link Copied!</span>
-                </>
-              ) : (
-                <>
-                  <Copy size={13} className="text-zinc-400 shrink-0" />
-                  <span>Copy Link</span>
-                </>
-              )}
+              Delete
             </button>
+          </div>
+        </motion.div>
+      </div>,
+      document.body
+    );
+  };
 
-            {currentTab === 'Products' && onAddToCart && (
-              <button
-                type="button"
-                onClick={(e) => {
-                  e.stopPropagation();
-                  closeMenu();
-                  onAddToCart(item);
-                }}
-                className="w-full px-2.5 py-2 rounded-xl text-left text-indigo-300 hover:text-indigo-200 hover:bg-indigo-950/40 flex items-center gap-2 transition-colors cursor-pointer"
-              >
-                <ShoppingCart size={13} className="text-indigo-400 shrink-0" />
-                <span>Add to Cart</span>
-              </button>
-            )}
-
-            {canEdit && onEdit && (
-              <button
-                type="button"
-                onClick={(e) => {
-                  e.stopPropagation();
-                  closeMenu();
-                  onEdit(item);
-                }}
-                className="w-full px-2.5 py-2 rounded-xl text-left text-amber-300 hover:text-amber-200 hover:bg-amber-950/40 flex items-center gap-2 transition-colors cursor-pointer"
-              >
-                <Pencil size={13} className="text-amber-400 shrink-0" />
-                <span>Edit {currentTab === 'Products' ? 'Product' : 'Item'}</span>
-              </button>
-            )}
-
-            {canDelete && onDelete && (
-              <button
-                type="button"
-                onClick={(e) => {
-                  e.stopPropagation();
-                  closeMenu();
-                  onDelete(item);
-                }}
-                className="w-full px-2.5 py-2 rounded-xl text-left text-rose-400 hover:text-rose-300 hover:bg-rose-950/40 flex items-center gap-2 transition-colors cursor-pointer border-t border-zinc-800/80 mt-0.5 pt-1.5"
-              >
-                <Trash2 size={13} className="text-rose-400 shrink-0" />
-                <span className="truncate">
-                  Move to Deleted ({currentTab === 'Showbiz News' ? 'News' : currentTab === 'Quizzes' ? 'Quiz' : currentTab})
-                </span>
-              </button>
-            )}
-          </motion.div>
-        </>
-      )}
-    </AnimatePresence>
-  );
-
+  // List View Mode (preserved cleanly with light/dark theme support & portal menu)
   if (viewMode === 'list') {
     return (
-      <motion.div
-        layout
-        initial={{ opacity: 0, y: 12, scale: 0.98 }}
-        animate={{ opacity: 1, y: 0, scale: 1 }}
-        exit={{ opacity: 0, scale: 0.95 }}
-        transition={{ duration: 0.25 }}
-        whileHover={{ y: -2 }}
-        onHoverStart={() => setIsHovered(true)}
-        onHoverEnd={() => setIsHovered(false)}
-        onClick={(e) => {
-          if (isSelectionMode && onToggleSelect) {
-            onToggleSelect(item, e);
-          } else if (onSelect) {
-            onSelect(item);
-          }
-        }}
-        role="button"
-        tabIndex={0}
-        onKeyDown={(e) => {
-          if (e.key === 'Enter' || e.key === ' ') {
-            e.preventDefault();
+      <>
+        <motion.div
+          layout
+          initial={{ opacity: 0, y: 12, scale: 0.98 }}
+          animate={{ opacity: 1, y: 0, scale: 1 }}
+          exit={{ opacity: 0, scale: 0.95 }}
+          transition={{ duration: 0.25 }}
+          whileHover={{ y: -2 }}
+          onHoverStart={() => setIsHovered(true)}
+          onHoverEnd={() => setIsHovered(false)}
+          onClick={(e) => {
             if (isSelectionMode && onToggleSelect) {
-              onToggleSelect(item, e as any);
+              onToggleSelect(item, e);
             } else if (onSelect) {
               onSelect(item);
             }
+          }}
+          role="button"
+          tabIndex={0}
+          onKeyDown={(e) => {
+            if (e.key === 'Enter' || e.key === ' ') {
+              e.preventDefault();
+              if (isSelectionMode && onToggleSelect) {
+                onToggleSelect(item, e as any);
+              } else if (onSelect) {
+                onSelect(item);
+              }
+            }
+          }}
+          aria-label={
+            isSelectionMode
+              ? isSelected
+                ? `Selected item ${item?.title || contentTypeLabel}`
+                : `Unselected item ${item?.title || contentTypeLabel}`
+              : `Open ${item?.title || contentTypeLabel}`
           }
-        }}
-        title={isSelectionMode ? (isSelected ? 'Click to deselect' : 'Click to select') : 'Click to open View Content Popup'}
-        aria-label={isSelectionMode ? (isSelected ? `Selected item ${item?.title || currentTab}` : `Unselected item ${item?.title || currentTab}`) : `Click to open View Content Popup for ${item?.title || currentTab}`}
-        className={`group relative bg-zinc-900/90 dark:bg-zinc-900/95 border rounded-2xl p-2.5 sm:p-3.5 shadow-md hover:shadow-xl transition-all duration-200 flex flex-row items-center justify-between gap-2.5 sm:gap-4 cursor-pointer focus:outline-hidden focus:ring-2 ${
+          className={`group relative bg-white dark:bg-[#1F2937] border rounded-2xl p-2.5 sm:p-3.5 shadow-sm hover:shadow-lg transition-all duration-200 flex flex-row items-center justify-between gap-2.5 sm:gap-4 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#3B82F6] ${
+            isSelected
+              ? 'border-[#2563EB] ring-2 ring-[#3B82F6] shadow-lg'
+              : 'border-[#E5E7EB] dark:border-[#374151] hover:border-[#3B82F6]/50'
+          }`}
+        >
+          {/* Left: Thumbnail */}
+          <div className="relative w-28 sm:w-44 md:w-52 aspect-video overflow-hidden rounded-xl bg-[#0F172A] shrink-0">
+            <img
+              src={imgSrc}
+              alt={item?.title || `${contentTypeLabel} thumbnail`}
+              referrerPolicy="no-referrer"
+              className="w-full h-full object-cover transition-transform duration-300 ease-out group-hover:scale-105"
+              onError={() => {
+                if (!imgError) {
+                  setImgError(true);
+                  setImgSrc(getCategoryThumbnailSvg(currentTab, item?.title || currentTab, item?.id || ''));
+                }
+              }}
+            />
+            <div className="absolute inset-0 bg-gradient-to-t from-[#0F172A]/70 via-transparent to-transparent pointer-events-none" />
+
+            {selectable && onToggleSelect && (
+              <div className="absolute top-1.5 left-1.5 z-20">
+                <button
+                  type="button"
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    onToggleSelect(item, e);
+                  }}
+                  className={`w-7 h-7 sm:w-6 sm:h-6 rounded-md flex items-center justify-center transition-all cursor-pointer shadow-md ${
+                    isSelected
+                      ? 'bg-[#2563EB] text-white border-2 border-white'
+                      : `bg-black/65 hover:bg-black/90 text-transparent border border-white/70 ${
+                          isSelectionMode ? 'opacity-100' : 'opacity-0 group-hover:opacity-100'
+                        }`
+                  }`}
+                  aria-label={isSelected ? 'Deselect item' : 'Select item'}
+                >
+                  <Check size={12} className={isSelected ? 'stroke-[3] text-white' : 'opacity-0'} />
+                </button>
+              </div>
+            )}
+
+            {isVideoContent && (
+              <div className="absolute inset-0 flex items-center justify-center pointer-events-none">
+                <div className="w-8 h-8 rounded-full bg-[#111827]/75 border border-white/25 text-white flex items-center justify-center backdrop-blur-xs pl-0.5">
+                  <Play size={14} className="fill-current" />
+                </div>
+              </div>
+            )}
+
+            {isVideoContent && videoDuration && (
+              <span className="absolute bottom-1.5 right-1.5 px-1.5 py-0.5 rounded bg-[#111827]/85 text-white text-[10px] font-semibold tabular-nums">
+                {videoDuration}
+              </span>
+            )}
+          </div>
+
+          {/* Center: Metadata, Title, Date/Time */}
+          <div className="flex-1 min-w-0 space-y-1">
+            <div className="flex items-center gap-1.5 flex-wrap">
+              <span className={`px-2 py-0.5 rounded-md text-[10px] font-semibold border ${getTabBadgeColor()}`}>
+                {contentTypeLabel}
+              </span>
+              {collabRole !== 'Owner' && (
+                <span className="px-1.5 py-0.5 rounded-md text-[10px] font-semibold border bg-indigo-500/15 text-indigo-600 dark:text-indigo-300 border-indigo-500/30 flex items-center gap-1">
+                  <Users size={10} />
+                  <span>{collabRole}</span>
+                </span>
+              )}
+              {currentTab === 'Products' && (item?.price || item?.pricing) && (
+                <span className="px-1.5 py-0.5 rounded-md bg-emerald-500/15 text-emerald-600 dark:text-emerald-400 font-bold text-[11px] border border-emerald-500/30">
+                  ₱{Number(item.price || item.pricing).toLocaleString()}
+                </span>
+              )}
+            </div>
+
+            <h3 className="font-semibold text-sm sm:text-[15px] text-[#111827] dark:text-[#F9FAFB] group-hover:text-[#2563EB] dark:group-hover:text-[#60A5FA] transition-colors line-clamp-2 leading-snug">
+              <HighlightText text={item?.title || 'Untitled Content'} query={query} />
+            </h3>
+
+            {creationDateInfo && (
+              <div
+                className="flex items-center gap-1.5 text-xs text-[#6B7280] dark:text-[#9CA3AF] font-medium"
+                title={creationDateInfo.exactTooltip}
+              >
+                <Calendar size={12} className="shrink-0" />
+                <span className="truncate">{creationDateInfo.dateTimeText}</span>
+              </div>
+            )}
+          </div>
+
+          {/* Right: Stats & More Options */}
+          <div className="flex items-center gap-2 sm:gap-3 shrink-0">
+            <span
+              className="hidden sm:flex items-center gap-1 text-[#6B7280] dark:text-[#9CA3AF] text-xs tabular-nums"
+              title={`${(item?.views || 0).toLocaleString()} views`}
+            >
+              <Eye size={13} />
+              <span>{(item?.views || 0).toLocaleString()}</span>
+            </span>
+            <button
+              type="button"
+              onClick={handleLikeClick}
+              className={`hidden sm:flex items-center gap-1 text-xs font-medium tabular-nums transition-colors cursor-pointer ${
+                isLiked ? 'text-rose-500' : 'text-[#6B7280] dark:text-[#9CA3AF] hover:text-rose-500'
+              }`}
+              title={`${likeCount} likes`}
+            >
+              <Heart size={13} className={isLiked ? 'fill-current text-rose-500' : ''} />
+              <span>{likeCount}</span>
+            </button>
+
+            <button
+              ref={moreBtnRef}
+              type="button"
+              onClick={toggleMenu}
+              className={`w-8 h-8 rounded-lg flex items-center justify-center transition-colors cursor-pointer ${
+                isMenuOpen
+                  ? 'bg-[#2563EB] text-white'
+                  : 'text-[#6B7280] dark:text-[#9CA3AF] hover:bg-[#F3F4F6] dark:hover:bg-[#273449] hover:text-[#111827] dark:hover:text-[#F9FAFB]'
+              }`}
+              title="More options"
+              aria-label="More options"
+              aria-haspopup="menu"
+              aria-expanded={isMenuOpen}
+            >
+              <MoreVertical size={16} />
+            </button>
+          </div>
+        </motion.div>
+
+        {renderMoreOptionsMenu()}
+        {renderDeleteConfirmDialog()}
+      </>
+    );
+  }
+
+  // Modern Card View & Grid View
+  const isCompactGrid = viewMode === 'grid';
+
+  return (
+    <>
+      <motion.article
+        initial={{ opacity: 0, y: 12 }}
+        animate={{ opacity: 1, y: 0 }}
+        transition={{ duration: 0.22, ease: [0.16, 1, 0.3, 1] }}
+        onHoverStart={() => setIsHovered(true)}
+        onHoverEnd={() => setIsHovered(false)}
+        className={`group relative h-full min-w-0 w-full overflow-hidden bg-white dark:bg-[#1F2937] border rounded-2xl shadow-sm hover:shadow-xl hover:-translate-y-1 transition-all duration-200 flex flex-col ${
+          isMenuOpen ? 'z-30' : 'z-0'
+        } ${
           isSelected
-            ? 'border-[#3895CF] ring-2 ring-[#3895CF] shadow-lg shadow-[#3895CF]/20 bg-zinc-900/98'
-            : 'border-zinc-800/80 hover:border-amber-500/50 hover:shadow-amber-500/10 focus:ring-amber-500/60'
+            ? 'border-[#2563EB] ring-2 ring-[#3B82F6] shadow-lg'
+            : 'border-[#E5E7EB] dark:border-[#374151] hover:border-[#3B82F6]/60 dark:hover:border-[#3B82F6]/60'
         }`}
       >
-        {/* Left: Thumbnail with Checkbox & Play/Type Icon */}
-        <div className="relative w-24 xs:w-28 sm:w-44 md:w-52 aspect-video sm:aspect-[16/10] overflow-hidden rounded-lg sm:rounded-xl bg-zinc-950 shrink-0">
-          <motion.img
+        {/* Upper-Right Corner More Options Button (⋮) — Independently clickable */}
+        <div className="absolute top-2.5 right-2.5 z-20">
+          <button
+            ref={moreBtnRef}
+            type="button"
+            onClick={toggleMenu}
+            className={`w-8 h-8 rounded-full flex items-center justify-center backdrop-blur-sm border transition-all cursor-pointer shadow-md focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#3B82F6] ${
+              isMenuOpen
+                ? 'bg-[#2563EB] text-white border-[#3B82F6]'
+                : 'bg-[#111827]/75 hover:bg-[#111827]/95 text-[#F9FAFB] border-white/15'
+            }`}
+            title="More options"
+            aria-label={`More options for ${item?.title || contentTypeLabel}`}
+            aria-haspopup="menu"
+            aria-expanded={isMenuOpen}
+          >
+            <MoreVertical size={15} />
+          </button>
+        </div>
+
+        {/* Clickable 16:9 Thumbnail Area */}
+        <div
+          role="button"
+          tabIndex={0}
+          onClick={(e) => {
+            if (isSelectionMode && onToggleSelect) {
+              onToggleSelect(item, e);
+            } else {
+              onSelect?.(item);
+            }
+          }}
+          onKeyDown={(e) => {
+            if (e.key === 'Enter' || e.key === ' ') {
+              e.preventDefault();
+              if (isSelectionMode && onToggleSelect) {
+                onToggleSelect(item, e as any);
+              } else {
+                onSelect?.(item);
+              }
+            }
+          }}
+          aria-label={`Open ${item?.title || contentTypeLabel}`}
+          className="relative aspect-video w-full shrink-0 overflow-hidden rounded-t-2xl bg-[#0F172A] cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#3B82F6]"
+        >
+          {!imgLoaded && (
+            <div className="absolute inset-0 bg-[#111827] overflow-hidden z-0 pointer-events-none">
+              <div className="absolute inset-0 -translate-x-full animate-shimmer bg-gradient-to-r from-transparent via-white/[0.06] to-transparent z-10" />
+            </div>
+          )}
+
+          <img
+            ref={handleImageRef}
             src={imgSrc}
-            alt={item?.title || `${currentTab} thumbnail`}
-            className="w-full h-full object-cover"
-            animate={{ scale: isHovered ? 1.05 : 1 }}
-            transition={{ duration: 0.3 }}
+            alt={item?.title || `${contentTypeLabel} thumbnail`}
+            referrerPolicy="no-referrer"
+            decoding="async"
+            onLoad={() => setImgLoaded(true)}
+            className={`w-full h-full object-cover transition-transform duration-300 ease-out group-hover:scale-105 ${
+              imgLoaded ? 'opacity-100' : 'opacity-85'
+            }`}
             onError={() => {
+              setImgLoaded(true);
               if (!imgError) {
                 setImgError(true);
                 setImgSrc(getCategoryThumbnailSvg(currentTab, item?.title || currentTab, item?.id || ''));
               }
             }}
           />
-          <div className="absolute inset-0 bg-gradient-to-t from-zinc-950/80 via-transparent to-transparent pointer-events-none" />
 
-          {/* Bulk Checkbox Button */}
+          {/* Subtle top/bottom gradient for badge contrast */}
+          <div className="absolute inset-0 bg-gradient-to-t from-[#0F172A]/75 via-transparent to-[#0F172A]/35 pointer-events-none" />
+
+          {/* Top-Left: Bulk Selection Checkbox */}
           {selectable && onToggleSelect && (
-            <div className="absolute top-1.5 left-1.5 sm:top-2 sm:left-2 z-30">
+            <div className="absolute top-2.5 left-2.5 z-10 flex items-center pointer-events-none">
               <button
                 type="button"
                 onClick={(e) => {
                   e.stopPropagation();
                   onToggleSelect(item, e);
                 }}
-                className={`w-5 h-5 sm:w-6 sm:h-6 rounded-md flex items-center justify-center transition-all cursor-pointer shadow-md ${
+                title={isSelected ? 'Deselect this item' : 'Select for bulk edit'}
+                aria-label={isSelected ? 'Deselect this item' : 'Select for bulk edit'}
+                className={`pointer-events-auto shrink-0 w-7 h-7 sm:w-6 sm:h-6 rounded-md flex items-center justify-center transition-all cursor-pointer shadow-md ${
                   isSelected
-                    ? 'bg-[#3895CF] text-white border-2 border-white scale-105'
-                    : `bg-black/65 hover:bg-black/90 text-transparent border border-white/70 ${
+                    ? 'bg-[#2563EB] text-white border-2 border-white'
+                    : `bg-black/65 hover:bg-black/90 text-transparent border border-white/75 ${
                         isSelectionMode ? 'opacity-100' : 'opacity-0 group-hover:opacity-100'
                       }`
                 }`}
               >
-                <Check size={11} className={isSelected ? 'stroke-[3] text-white' : 'opacity-0'} />
+                <Check size={12} className={isSelected ? 'stroke-[3] text-white' : 'opacity-0'} />
               </button>
             </div>
           )}
 
-          {/* SubTab Icon indicator */}
-          <div className="absolute bottom-1 right-1 sm:bottom-2 sm:right-2 px-1 sm:px-1.5 py-0.5 rounded-md bg-zinc-950/85 text-zinc-300 text-[9px] sm:text-[10px] font-bold flex items-center gap-1 border border-zinc-700/50">
-            {currentTab === 'Videos' ? <Play size={9} className="fill-current text-rose-400" /> : <Film size={9} />}
-            <span className="hidden xs:inline">{currentTab}</span>
-          </div>
-        </div>
-
-        {/* Center: Metadata, Title, Description snippet & Tags */}
-        <div className="flex-1 min-w-0 space-y-1 sm:space-y-1.5">
-          <div className="flex items-center gap-1.5 sm:gap-2 flex-wrap">
-            <span className={`px-1.5 sm:px-2 py-0.5 rounded-md text-[9px] sm:text-[10px] font-bold border ${getTabBadgeColor()}`}>
-              {currentTab}
-            </span>
-            {collabRole !== 'Owner' && (
-              <span
-                className={`px-1.5 py-0.5 rounded-md text-[9px] sm:text-[10px] font-bold border flex items-center gap-1 ${
-                  collabRole === 'Editor'
-                    ? 'bg-indigo-500/20 text-indigo-300 border-indigo-500/30'
-                    : 'bg-emerald-500/20 text-emerald-300 border-emerald-500/30'
+          {/* Center Play Button Overlay for Video Content */}
+          {isVideoContent && (
+            <div className="absolute inset-0 flex items-center justify-center z-10 pointer-events-none">
+              <div
+                className={`w-11 h-11 rounded-full flex items-center justify-center shadow-xl backdrop-blur-sm border border-white/25 pl-0.5 transition-all duration-200 ${
+                  isHovered
+                    ? 'bg-[#2563EB] text-white scale-110'
+                    : 'bg-[#111827]/75 text-white scale-100'
                 }`}
               >
-                <Users size={9} />
-                <span>Shared · {collabRole}</span>
-              </span>
-            )}
-            {collabRole === 'Owner' && collabCount > 0 && (
-              <span className="px-1.5 py-0.5 rounded-md text-[9px] sm:text-[10px] font-bold border bg-indigo-500/15 text-indigo-300 border-indigo-500/30 flex items-center gap-1">
-                <Users size={9} />
-                <span>{collabCount}</span>
-              </span>
-            )}
-            {creationDateInfo && (
-              <span className="flex items-center gap-1 text-[10px] sm:text-[11px] text-zinc-400 font-medium" title={`Created: ${creationDateInfo.exactTooltip}`}>
-                <Clock size={10} className="text-zinc-500 shrink-0" />
-                <span>{creationDateInfo.relativeText}</span>
-              </span>
-            )}
-            {item?.pageLocation && (
-              <span className="hidden md:flex text-[11px] text-zinc-400 items-center gap-1 truncate max-w-[150px]">
-                <Tag size={11} className="text-zinc-500 shrink-0" />
-                <span className="truncate">{item.pageLocation}</span>
-              </span>
-            )}
-            {currentTab === 'Products' && (item?.price || item?.pricing) && (
-              <span className="px-1.5 py-0.5 rounded-md bg-emerald-500/20 text-emerald-400 font-bold text-[10px] sm:text-xs border border-emerald-500/30">
-                ₱{Number(item.price || item.pricing).toLocaleString()}
-              </span>
-            )}
-          </div>
-
-          <h3 className="font-bold text-xs sm:text-sm md:text-base text-white group-hover:text-amber-400 transition-colors line-clamp-1 sm:line-clamp-2 leading-snug">
-            <HighlightText text={item?.title || 'Untitled Content'} query={query} />
-          </h3>
-
-          {item?.description && (
-            <p className="text-[11px] sm:text-xs text-zinc-400 line-clamp-1 font-normal hidden sm:block">
-              <HighlightText text={item.description} query={query} />
-            </p>
-          )}
-
-          {item?.tags && Array.isArray(item.tags) && item.tags.length > 0 && (
-            <div className="flex flex-wrap gap-1 pt-0.5">
-              {item.tags.slice(0, 3).map((tag: string, idx: number) => (
-                <span
-                  key={idx}
-                  onClick={(e) => {
-                    e.stopPropagation();
-                    if (onSelectTag) onSelectTag(tag);
-                  }}
-                  className={`px-1.5 py-0.5 rounded text-[9px] sm:text-[10px] font-bold cursor-pointer transition ${
-                    selectedTagFilter === tag
-                      ? 'bg-amber-500 text-zinc-950'
-                      : 'bg-zinc-800 hover:bg-zinc-700 text-zinc-300 border border-zinc-700/60'
-                  }`}
-                >
-                  #{tag}
-                </span>
-              ))}
-              {item.tags.length > 3 && (
-                <span className="text-[9px] sm:text-[10px] text-zinc-500 font-mono self-center">
-                  +{item.tags.length - 3}
-                </span>
-              )}
-            </div>
-          )}
-        </div>
-
-        {/* Right: Stats & Action Menu */}
-        <div className="flex flex-col sm:flex-row items-end sm:items-center justify-center gap-1.5 sm:gap-3 shrink-0">
-          <div className="flex items-center gap-2 sm:gap-3">
-            <span className="hidden xs:flex items-center gap-1 text-zinc-400 font-mono text-[10px] sm:text-[11px]" title={`${(item?.views || 0).toLocaleString()} views`}>
-              <Eye size={12} className="text-zinc-500" />
-              <span>{(item?.views || 0).toLocaleString()}</span>
-            </span>
-            <button
-              type="button"
-              onClick={handleLikeClick}
-              className={`flex items-center gap-1 text-[10px] sm:text-[11px] font-mono font-bold transition-colors cursor-pointer ${
-                isLiked ? 'text-rose-400' : 'text-zinc-400 hover:text-rose-400'
-              }`}
-              title={`${likeCount} likes`}
-            >
-              <Heart size={12} className={isLiked ? 'fill-current text-rose-500' : ''} />
-              <span>{likeCount}</span>
-            </button>
-          </div>
-
-          <div className="relative">
-            <button
-              type="button"
-              onClick={toggleMenu}
-              className={`p-1 sm:p-1.5 rounded-lg transition-colors cursor-pointer ${
-                isMenuOpen
-                  ? 'bg-amber-500/20 text-amber-400'
-                  : 'bg-zinc-800/80 hover:bg-zinc-700 text-zinc-300 hover:text-white'
-              }`}
-              title="More options"
-              aria-label="More options"
-            >
-              <MoreVertical size={14} />
-            </button>
-            {renderMoreOptionsMenu('top')}
-          </div>
-        </div>
-      </motion.div>
-    );
-  }
-
-  return (
-    <motion.div
-      layout
-      initial={{ opacity: 0, y: 24, scale: 0.95 }}
-      animate={{ opacity: 1, y: 0, scale: 1 }}
-      exit={{ opacity: 0, scale: 0.9, y: 12 }}
-      transition={{ duration: 0.35, ease: [0.16, 1, 0.3, 1] }}
-      whileHover={{ y: -6, scale: 1.012 }}
-      onHoverStart={() => setIsHovered(true)}
-      onHoverEnd={() => setIsHovered(false)}
-      onClick={(e) => {
-        if (isSelectionMode && onToggleSelect) {
-          onToggleSelect(item, e);
-        } else if (onSelect) {
-          onSelect(item);
-        }
-      }}
-      role="button"
-      tabIndex={0}
-      onKeyDown={(e) => {
-        if (e.key === 'Enter' || e.key === ' ') {
-          e.preventDefault();
-          if (isSelectionMode && onToggleSelect) {
-            onToggleSelect(item, e as any);
-          } else if (onSelect) {
-            onSelect(item);
-          }
-        }
-      }}
-      title={isSelectionMode ? (isSelected ? 'Click to deselect' : 'Click to select') : 'Click to open View Content Popup'}
-      aria-label={isSelectionMode ? (isSelected ? `Selected item ${item?.title || currentTab}` : `Unselected item ${item?.title || currentTab}`) : `Click to open View Content Popup for ${item?.title || currentTab}`}
-      className={`group relative bg-zinc-900/90 dark:bg-zinc-900/95 border overflow-hidden shadow-lg transition-all duration-300 flex flex-col justify-between cursor-pointer focus:outline-hidden focus:ring-2 ${
-        viewMode === 'grid' ? 'rounded-2xl' : 'rounded-3xl'
-      } ${
-        isSelected
-          ? 'border-[#3895CF] ring-2 ring-[#3895CF] shadow-2xl shadow-[#3895CF]/20 bg-zinc-900/98'
-          : 'border-zinc-800/80 hover:border-amber-500/50 hover:shadow-2xl hover:shadow-amber-500/10 focus:ring-amber-500/60'
-      }`}
-    >
-      {/* Top Media / Thumbnail Container with Zoom Animation */}
-      <div className="relative aspect-video w-full overflow-hidden bg-zinc-950">
-        {!imgLoaded && (
-          <div className="absolute inset-0 bg-zinc-900 overflow-hidden z-0 pointer-events-none">
-            <div className="absolute inset-0 -translate-x-full animate-shimmer bg-gradient-to-r from-transparent via-white/[0.05] dark:via-white/[0.04] to-transparent z-10" />
-            <div className="w-full h-full flex items-center justify-center">
-              <div className="w-10 h-10 rounded-full bg-zinc-800/70 border border-zinc-700/40 flex items-center justify-center animate-skeleton-pulse">
-                <div className="w-3.5 h-3.5 rounded-full bg-zinc-600/40" />
+                <Play size={18} className="fill-current" />
               </div>
             </div>
-          </div>
-        )}
-        <motion.img
-          ref={handleImageRef}
-          src={imgSrc}
-          alt={item?.title || `${currentTab} thumbnail`}
-          decoding="async"
-          onLoad={() => setImgLoaded(true)}
-          className={`w-full h-full object-cover transition-opacity duration-300 ${
-            imgLoaded ? 'opacity-100' : 'opacity-90'
-          }`}
-          animate={{ scale: isHovered ? 1.06 : 1 }}
-          transition={{ duration: 0.4 }}
-          onError={() => {
-            setImgLoaded(true);
-            if (!imgError) {
-              setImgError(true);
-              // Safe self-contained SVG thumbnail fallback
-              const fallback = getCategoryThumbnailSvg(currentTab, item?.title || currentTab, item?.id || '');
-              setImgSrc(fallback);
+          )}
+
+          {/* Bottom-Left Price Pill (Products) */}
+          {currentTab === 'Products' && (item?.price || item?.pricing) && (
+            <span className="absolute bottom-2.5 left-2.5 z-10 px-2.5 py-0.5 rounded-md bg-emerald-600/95 text-white font-bold text-xs shadow-md backdrop-blur-xs tabular-nums">
+              ₱{Number(item.price || item.pricing).toLocaleString()}
+            </span>
+          )}
+
+          {/* Bottom-Right Duration Badge (only when duration is available) */}
+          {isVideoContent && videoDuration && (
+            <span className="absolute bottom-2.5 right-2.5 z-10 px-2 py-0.5 rounded-md bg-[#111827]/85 text-[#F9FAFB] text-[11px] font-semibold tabular-nums border border-white/10 backdrop-blur-xs">
+              {videoDuration}
+            </span>
+          )}
+        </div>
+
+        {/* Card Content Body */}
+        <div
+          onClick={(e) => {
+            if (isSelectionMode && onToggleSelect) {
+              onToggleSelect(item, e);
+            } else {
+              onSelect?.(item);
             }
           }}
-        />
-
-        {/* Gradient Overlay */}
-        <div className="absolute inset-0 bg-gradient-to-t from-zinc-950 via-zinc-950/20 to-transparent opacity-80 group-hover:opacity-60 transition-opacity" />
-
-        {/* Tactile Bulk Selection Checkbox Button */}
-        {selectable && onToggleSelect && (
-          <div className="absolute top-3 left-3 z-30">
-            <button
-              type="button"
-              onClick={(e) => {
-                e.stopPropagation();
-                onToggleSelect(item, e);
-              }}
-              title={isSelected ? 'Deselect this item' : 'Select for bulk edit'}
-              aria-label={isSelected ? 'Deselect this item' : 'Select for bulk edit'}
-              className={`w-7 h-7 rounded-lg flex items-center justify-center transition-all cursor-pointer shadow-md ${
-                isSelected
-                  ? 'bg-[#3895CF] text-white border-2 border-white scale-105'
-                  : `bg-black/65 hover:bg-black/90 text-transparent border border-white/70 hover:border-white ${
-                      isSelectionMode ? 'opacity-100' : 'opacity-0 group-hover:opacity-100'
-                    }`
-              }`}
-            >
-              <Check size={14} className={isSelected ? 'stroke-[3] text-white' : 'opacity-0'} />
-            </button>
-          </div>
-        )}
-
-        {/* Category Badge & Duration / Price pill with pulse */}
-        <div className={`absolute top-3 right-3 flex items-center justify-between gap-2 z-10 ${
-          selectable && onToggleSelect ? 'left-12' : 'left-3'
-        }`}>
-          <motion.span
-            initial={{ scale: 0.8, opacity: 0 }}
-            animate={{ scale: 1, opacity: 1 }}
-            className={`px-2.5 py-1 rounded-full text-[10px] font-black uppercase tracking-wider border backdrop-blur-md shadow-md ${getTabBadgeColor()}`}
-          >
-            {currentTab}
-          </motion.span>
-
-          <div className="flex items-center gap-1.5">
-            {collabRole !== 'Owner' && (
+          className={`flex-1 min-w-0 flex flex-col justify-between cursor-pointer ${
+            isCompactGrid ? 'p-3.5 gap-2.5' : 'p-4 gap-3'
+          }`}
+        >
+          <div className="space-y-2 min-w-0">
+            {/* Content Type Label & Collaborators (Outside Thumbnail, directly before Title) */}
+            <div className="flex items-center gap-1.5 flex-wrap">
               <span
-                className={`px-2 py-0.5 rounded-full text-[9px] font-black uppercase tracking-wider border backdrop-blur-md shadow-md flex items-center gap-1 ${
-                  collabRole === 'Editor'
-                    ? 'bg-indigo-600/90 text-white border-indigo-400/50'
-                    : 'bg-emerald-600/90 text-white border-emerald-400/50'
-                }`}
+                className={`shrink-0 px-2 py-0.5 rounded-md text-[10px] font-semibold uppercase tracking-wider border ${getTabBadgeColor()}`}
               >
-                <Users size={9} />
-                <span>{collabRole}</span>
+                {contentTypeLabel}
               </span>
-            )}
-            {collabRole === 'Owner' && collabCount > 0 && (
-              <span
-                className="px-2 py-0.5 rounded-full text-[9px] font-black bg-indigo-600/85 text-white border border-indigo-400/50 backdrop-blur-md shadow-md flex items-center gap-1"
-                title={`${collabCount} Collaborator${collabCount > 1 ? 's' : ''}`}
-              >
-                <Users size={9} />
-                <span>{collabCount}</span>
-              </span>
-            )}
-            {currentTab === 'Products' && viewMode !== 'grid' && (item?.price || item?.pricing) && (
-              <motion.span
-                animate={{ scale: isHovered ? 1.08 : 1 }}
-                className="px-3 py-1 rounded-full bg-emerald-500/90 text-zinc-950 font-black text-xs shadow-lg backdrop-blur-md"
-              >
-                ₱{Number(item.price || item.pricing).toLocaleString()}
-              </motion.span>
-            )}
 
-            {(currentTab === 'Videos' || currentTab === 'Shorts') && viewMode !== 'grid' && (
-              <span className="px-2 py-0.5 rounded-md bg-black/80 text-zinc-300 font-mono text-[10px] font-bold border border-zinc-800/80">
-                {item?.duration || '02:45'}
-              </span>
-            )}
-          </div>
-        </div>
+              {collabRole !== 'Owner' && (
+                <span className="shrink-0 px-2 py-0.5 rounded-md text-[10px] font-semibold bg-indigo-50 text-indigo-700 border border-indigo-200/80 dark:bg-indigo-500/15 dark:text-indigo-300 dark:border-indigo-500/30 flex items-center gap-1 truncate">
+                  <Users size={10} className="shrink-0" />
+                  <span className="truncate">{collabRole}</span>
+                </span>
+              )}
 
-        {/* Play Button Overlay for Videos and Shorts */}
-        {(currentTab === 'Videos' || currentTab === 'Shorts') && (
-          <div className="absolute inset-0 flex items-center justify-center z-10 pointer-events-none">
-            <motion.div
-              animate={{ scale: isHovered ? 1.15 : 1, opacity: isHovered ? 1 : 0.85 }}
-              transition={{ type: 'spring', stiffness: 300, damping: 20 }}
-              className="w-12 h-12 rounded-full bg-amber-500/90 text-zinc-950 flex items-center justify-center shadow-2xl backdrop-blur-xs pl-0.5"
-            >
-              <Play size={20} className="fill-current" />
-            </motion.div>
-          </div>
-        )}
-
-        {/* View Content Popup Hover & Action Overlay */}
-        <AnimatePresence>
-          {isHovered && !isSelectionMode && (
-            <motion.div
-              initial={{ opacity: 0, y: 8 }}
-              animate={{ opacity: 1, y: 0 }}
-              exit={{ opacity: 0, y: 8 }}
-              transition={{ duration: 0.2 }}
-              className="absolute inset-x-0 bottom-0 top-0 bg-zinc-950/80 backdrop-blur-xs z-20 flex flex-col items-center justify-center p-4 text-center pointer-events-none"
-            >
-              <div className="px-4 py-2 rounded-2xl bg-amber-500 text-zinc-950 font-black text-xs shadow-2xl flex items-center gap-1.5 transform hover:scale-105 transition-transform">
-                <Eye size={15} />
-                <span>View Content Popup</span>
-              </div>
-              <p className="text-[11px] text-zinc-200 mt-2 font-medium line-clamp-1 max-w-[85%]">
-                {item?.title || 'Click anywhere to view content popup'}
-              </p>
-            </motion.div>
-          )}
-        </AnimatePresence>
-      </div>
-
-      {/* Card Content Body */}
-      <div className={`flex-1 flex flex-col justify-between ${viewMode === 'grid' ? 'p-2.5 sm:p-3 md:p-3.5 space-y-1.5 sm:space-y-2' : 'p-3.5 sm:p-4 md:p-5 space-y-2.5 sm:space-y-4'}`}>
-        <div className="space-y-1.5 sm:space-y-2">
-          {/* Title */}
-          <h3 className={`font-bold text-white group-hover:text-amber-400 transition-colors line-clamp-2 leading-snug ${
-            viewMode === 'grid' ? 'text-xs sm:text-sm' : 'text-sm sm:text-base'
-          }`}>
-            <HighlightText text={item?.title || 'Untitled Content'} query={query} />
-          </h3>
-
-          {/* Description */}
-          {item?.description && viewMode !== 'grid' && (
-            <p className="text-xs text-zinc-400 line-clamp-2 leading-relaxed font-normal">
-              <HighlightText text={item.description} query={query} />
-            </p>
-          )}
-
-          {/* Poll Options Animated Preview */}
-          {currentTab === 'Polls' && item?.options && Array.isArray(item.options) && (
-            <div className="space-y-2 pt-2">
-              {item.options.slice(0, 3).map((opt: any, idx: number) => {
-                const optText = typeof opt === 'string' ? opt : opt.text || `Option ${idx + 1}`;
-                const optVotes = typeof opt === 'object' ? opt.votes || 0 : 0;
-                const totalVotes = item.options.reduce((sum: number, o: any) => sum + (typeof o === 'object' ? o.votes || 0 : 0), 0) || 1;
-                const percentage = Math.round((optVotes / totalVotes) * 100);
-
-                return (
-                  <div key={idx} className="space-y-1">
-                    <div className="flex justify-between text-[11px] text-zinc-400 font-medium">
-                      <span className="truncate">{optText}</span>
-                      <span className="font-mono text-amber-400 font-bold">{percentage}%</span>
-                    </div>
-                    <div className="w-full h-1.5 bg-zinc-800 rounded-full overflow-hidden">
-                      <motion.div
-                        initial={{ width: 0 }}
-                        animate={{ width: `${percentage}%` }}
-                        transition={{ duration: 0.8, delay: idx * 0.1 }}
-                        className="h-full bg-gradient-to-r from-amber-500 to-amber-400 rounded-full"
-                      />
-                    </div>
-                  </div>
-                );
-              })}
-            </div>
-          )}
-
-          {/* Quiz Question Preview */}
-          {currentTab === 'Quizzes' && item?.questions && Array.isArray(item.questions) && (
-            <div className="pt-2 text-xs text-zinc-400 flex items-center gap-2">
-              <Award size={14} className="text-purple-400" />
-              <span>{item.questions.length} Questions Quiz Challenge</span>
-            </div>
-          )}
-
-          {/* Tags Pills */}
-          {item?.tags && Array.isArray(item.tags) && item.tags.length > 0 && (
-            <div className="flex flex-wrap gap-1 sm:gap-1.5 pt-1 sm:pt-2">
-              {(viewMode === 'grid' ? item.tags.slice(0, 2) : item.tags).map((tag: string, idx: number) => {
-                const isSelected = selectedTagFilter === tag;
-                return (
-                  <motion.button
-                    key={idx}
-                    whileHover={{ scale: 1.05 }}
-                    whileTap={{ scale: 0.95 }}
-                    onClick={(e) => {
-                      e.stopPropagation();
-                      if (onSelectTag) onSelectTag(tag);
-                    }}
-                    className={`px-1.5 sm:px-2 py-0.5 rounded-lg text-[9px] sm:text-[10px] font-bold transition-all cursor-pointer ${
-                      isSelected
-                        ? 'bg-amber-500 text-zinc-950'
-                        : 'bg-zinc-800 hover:bg-zinc-700 text-zinc-300 border border-zinc-700/60'
-                    }`}
-                  >
-                    #{tag}
-                  </motion.button>
-                );
-              })}
-              {viewMode === 'grid' && item.tags.length > 2 && (
-                <span className="text-[9px] sm:text-[10px] text-zinc-500 font-mono self-center">
-                  +{item.tags.length - 2}
+              {collabRole === 'Owner' && collabCount > 0 && (
+                <span
+                  className="shrink-0 px-1.5 py-0.5 rounded-md text-[10px] font-semibold bg-slate-100 text-slate-700 border border-slate-200 dark:bg-[#111827] dark:text-[#F9FAFB] dark:border-[#374151] flex items-center gap-1"
+                  title={`${collabCount} Collaborator${collabCount > 1 ? 's' : ''}`}
+                >
+                  <Users size={10} />
+                  <span>{collabCount}</span>
                 </span>
               )}
             </div>
-          )}
-        </div>
 
-        {/* Footer Meta Bar */}
-        <div className={`pt-2.5 sm:pt-3 border-t border-zinc-800/80 flex items-center justify-between text-xs text-zinc-500 ${
-          viewMode === 'grid' ? 'gap-1' : 'gap-2'
-        }`}>
-          <div className="flex items-center gap-2 sm:gap-3 flex-wrap min-w-0">
-            {/* Pricing in Grid View for Products */}
-            {currentTab === 'Products' && viewMode === 'grid' && (item?.price || item?.pricing) && (
-              <span className="px-1.5 py-0.5 rounded bg-emerald-500/20 text-emerald-400 font-mono font-bold text-[10px] border border-emerald-500/30">
-                ₱{Number(item.price || item.pricing).toLocaleString()}
-              </span>
-            )}
-
-            {/* Duration in Grid View for Videos/Shorts */}
-            {(currentTab === 'Videos' || currentTab === 'Shorts') && viewMode === 'grid' && (
-              <span className="flex items-center gap-1 text-zinc-400 font-mono text-[10px]" title={`Duration: ${item?.duration || '02:45'}`}>
-                <Clock size={11} className="text-zinc-500 shrink-0" />
-                <span>{item?.duration || '02:45'}</span>
-              </span>
-            )}
-
-            {/* View Count */}
-            <span className="flex items-center gap-1 sm:gap-1.5 text-zinc-400 font-mono text-[10px] sm:text-[11px]" title={`${(item?.views || 0).toLocaleString()} views`}>
-              <Eye size={12} className="text-zinc-500 shrink-0" />
-              <span>{(item?.views || 0).toLocaleString()}</span>
-            </span>
-
-            {/* Like / Reaction Animated Button */}
-            <motion.button
-              whileTap={{ scale: 0.8 }}
-              onClick={handleLikeClick}
-              className={`flex items-center gap-1 sm:gap-1.5 text-[10px] sm:text-[11px] font-mono font-bold transition-colors cursor-pointer ${
-                isLiked ? 'text-rose-400' : 'text-zinc-400 hover:text-rose-400'
+            {/* Title (2-line max with ellipsis & consistent height alignment) */}
+            <h3
+              title={item?.title || 'Untitled Content'}
+              className={`font-semibold text-[#111827] dark:text-[#F9FAFB] group-hover:text-[#2563EB] dark:group-hover:text-[#60A5FA] transition-colors line-clamp-2 leading-snug ${
+                isCompactGrid ? 'text-xs sm:text-sm min-h-[2.4rem]' : 'text-[15px] min-h-[2.65rem]'
               }`}
-              title={`${likeCount} likes`}
             >
-              <Heart size={12} className={isLiked ? 'fill-current text-rose-500' : ''} />
-              <span>{likeCount}</span>
-            </motion.button>
+              <HighlightText text={item?.title || 'Untitled Content'} query={query} />
+            </h3>
 
-            {/* Original Creation Date & Time Text with exact timestamp tooltip */}
-            {creationDateInfo && (
-              <div className={`relative group/date flex items-center ${viewMode === 'grid' ? 'hidden xs:flex' : 'flex'}`}>
-                <span
-                  onClick={(e) => e.stopPropagation()}
-                  className="flex items-center gap-1 sm:gap-1.5 text-zinc-400 hover:text-zinc-200 text-[10px] sm:text-[11px] font-medium transition-colors cursor-default select-none"
-                  title={`Created: ${creationDateInfo.exactTooltip}`}
-                  aria-label={`Created: ${creationDateInfo.exactTooltip}`}
-                >
-                  <Clock size={11} className="text-zinc-500 group-hover/date:text-amber-400 transition-colors shrink-0" />
-                  <span className="truncate max-w-[75px] sm:max-w-none">{creationDateInfo.relativeText}</span>
-                </span>
+            {/* Published / Uploaded Date and Time directly below title */}
+            <div
+              className="flex items-center gap-1.5 text-xs text-[#6B7280] dark:text-[#9CA3AF] font-medium"
+              title={creationDateInfo ? `Published: ${creationDateInfo.exactTooltip}` : undefined}
+            >
+              <Calendar size={12} className="shrink-0 text-[#6B7280] dark:text-[#9CA3AF]" />
+              <span className="truncate tabular-nums">
+                {creationDateInfo
+                  ? creationDateInfo.dateTimeText
+                  : item?.date || 'Recently uploaded'}
+              </span>
+            </div>
 
-                {/* Instant Styled Tooltip on hover */}
-                <div className="pointer-events-none absolute bottom-full left-1/2 -translate-x-1/2 mb-2 hidden group-hover/date:flex flex-col items-center z-50 transition-all opacity-0 group-hover/date:opacity-100 duration-150">
-                  <div className="bg-zinc-900 border border-zinc-700/80 text-zinc-200 text-[10px] font-sans font-medium py-1 px-2.5 rounded-lg shadow-xl whitespace-nowrap flex items-center gap-1.5">
-                    <Calendar size={11} className="text-amber-400 shrink-0" />
-                    <span>{creationDateInfo.exactTooltip}</span>
+            {/* Poll Options Preview */}
+            {!isCompactGrid && currentTab === 'Polls' && item?.options && Array.isArray(item.options) && (
+              <div className="space-y-1.5 pt-1">
+                {item.options.slice(0, 2).map((opt: any, idx: number) => {
+                  const optText = typeof opt === 'string' ? opt : opt.text || `Option ${idx + 1}`;
+                  const optVotes = typeof opt === 'object' ? opt.votes || 0 : 0;
+                  const totalVotes =
+                    item.options.reduce(
+                      (sum: number, o: any) => sum + (typeof o === 'object' ? o.votes || 0 : 0),
+                      0
+                    ) || 1;
+                  const percentage = Math.round((optVotes / totalVotes) * 100);
+
+                  return (
+                    <div key={idx} className="space-y-1">
+                      <div className="flex justify-between text-[11px] text-[#6B7280] dark:text-[#9CA3AF] font-medium">
+                        <span className="truncate">{optText}</span>
+                        <span className="font-semibold text-[#2563EB] dark:text-[#60A5FA] tabular-nums">
+                          {percentage}%
+                        </span>
+                      </div>
+                      <div className="w-full h-1.5 bg-[#E5E7EB] dark:bg-[#111827] rounded-full overflow-hidden">
+                        <div
+                          style={{ width: `${percentage}%` }}
+                          className="h-full bg-[#3B82F6] rounded-full transition-all duration-500"
+                        />
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+
+            {/* Quiz Question Preview */}
+            {!isCompactGrid &&
+              currentTab === 'Quizzes' &&
+              (() => {
+                const quizQuestions = Array.isArray(item?.quiz?.questions)
+                  ? item.quiz.questions
+                  : Array.isArray(item?.questions)
+                  ? item.questions
+                  : null;
+                if (!quizQuestions || quizQuestions.length === 0) return null;
+                return (
+                  <div className="pt-0.5 text-xs text-[#6B7280] dark:text-[#9CA3AF] flex items-center gap-1.5">
+                    <Award size={13} className="text-[#3B82F6] shrink-0" />
+                    <span>
+                      {quizQuestions.length} {quizQuestions.length === 1 ? 'Question' : 'Questions'} Quiz
+                    </span>
                   </div>
-                  <div className="w-2 h-2 -mt-1 rotate-45 bg-zinc-900 border-r border-b border-zinc-700/80" />
-                </div>
+                );
+              })()}
+
+            {/* Optional Tags (Card View only for crisp Grid alignment) */}
+            {!isCompactGrid && item?.tags && Array.isArray(item.tags) && item.tags.length > 0 && (
+              <div className="flex flex-wrap gap-1 pt-0.5">
+                {item.tags.slice(0, 3).map(
+                  (tag: string, idx: number) => {
+                    const selectedTag = selectedTagFilter === tag;
+                    return (
+                      <button
+                        key={idx}
+                        type="button"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          onSelectTag?.(tag);
+                        }}
+                        className={`px-2 py-0.5 rounded-md text-[10px] font-medium transition-colors cursor-pointer ${
+                          selectedTag
+                            ? 'bg-[#2563EB] text-white'
+                            : 'bg-[#F3F4F6] hover:bg-[#E5E7EB] dark:bg-[#111827] dark:hover:bg-[#273449] text-[#6B7280] dark:text-[#9CA3AF] border border-[#E5E7EB] dark:border-[#374151]'
+                        }`}
+                      >
+                        #{tag}
+                      </button>
+                    );
+                  }
+                )}
               </div>
             )}
           </div>
 
-          {/* Action buttons (Cart / Edit / Delete / More) */}
-          <div className="flex items-center gap-1 relative shrink-0">
+          {/* Subtle Footer Metadata */}
+          <div className="pt-2.5 border-t border-[#E5E7EB]/80 dark:border-[#374151]/80 flex items-center justify-between gap-2 text-xs text-[#6B7280] dark:text-[#9CA3AF]">
+            <div className="flex items-center gap-3 min-w-0">
+              <span
+                className="flex items-center gap-1 tabular-nums"
+                title={`${(item?.views || 0).toLocaleString()} views`}
+              >
+                <Eye size={13} className="shrink-0" />
+                <span>{(item?.views || 0).toLocaleString()}</span>
+              </span>
+
+              <button
+                type="button"
+                onClick={handleLikeClick}
+                className={`flex items-center gap-1 font-medium tabular-nums transition-colors cursor-pointer ${
+                  isLiked ? 'text-rose-500' : 'hover:text-rose-500'
+                }`}
+                title={`${likeCount} likes`}
+              >
+                <Heart size={13} className={isLiked ? 'fill-current text-rose-500' : ''} />
+                <span>{likeCount}</span>
+              </button>
+
+              {creationDateInfo && (
+                <span
+                  className="hidden sm:flex items-center gap-1 text-[11px] truncate"
+                  title={creationDateInfo.exactTooltip}
+                >
+                  <Clock size={11} className="shrink-0" />
+                  <span className="truncate">{creationDateInfo.relativeText}</span>
+                </span>
+              )}
+            </div>
+
             {currentTab === 'Products' && onAddToCart && (
-              <motion.button
-                whileHover={{ scale: 1.05 }}
-                whileTap={{ scale: 0.9 }}
+              <button
+                type="button"
                 onClick={(e) => {
                   e.stopPropagation();
                   onAddToCart(item);
                 }}
-                className="px-2 sm:px-2.5 py-0.5 sm:py-1 rounded-lg sm:rounded-xl bg-indigo-600 hover:bg-indigo-500 text-white font-bold text-[10px] sm:text-[11px] flex items-center gap-1 cursor-pointer shadow-md"
+                className="px-2.5 py-1 rounded-lg bg-[#2563EB] hover:bg-[#1D4ED8] text-white font-semibold text-[11px] flex items-center gap-1 cursor-pointer shadow-xs shrink-0 transition-colors"
               >
                 <ShoppingCart size={11} />
-                <span className="hidden sm:inline">Add</span>
-              </motion.button>
-            )}
-
-            {/* In Grid View, keep Edit and Delete in More dropdown to prevent overflow on mobile & dense desktop grids */}
-            {viewMode !== 'grid' && canEdit && onEdit && (
-              <button
-                onClick={(e) => {
-                  e.stopPropagation();
-                  onEdit(item);
-                }}
-                className="p-1 sm:p-1.5 rounded-lg hover:bg-zinc-800 text-zinc-400 hover:text-amber-400 transition-colors cursor-pointer"
-                title="Edit Item"
-              >
-                <Pencil size={13} />
+                <span>Add</span>
               </button>
             )}
-
-            {viewMode !== 'grid' && canDelete && onDelete && (
-              <button
-                onClick={(e) => {
-                  e.stopPropagation();
-                  onDelete(item);
-                }}
-                className="p-1 sm:p-1.5 rounded-lg hover:bg-rose-950/50 text-zinc-400 hover:text-rose-400 transition-colors cursor-pointer"
-                title="Delete Item"
-              >
-                <Trash2 size={13} />
-              </button>
-            )}
-
-            {/* More Actions Icon Button */}
-            <button
-              type="button"
-              onClick={toggleMenu}
-              className={`p-1 sm:p-1.5 rounded-lg transition-colors cursor-pointer ${
-                isMenuOpen
-                  ? 'bg-amber-500/20 text-amber-400'
-                  : 'hover:bg-zinc-800 text-zinc-400 hover:text-zinc-200'
-              }`}
-              title="More options"
-              aria-label="More options"
-            >
-              <MoreVertical size={13} />
-            </button>
-
-            {renderMoreOptionsMenu('bottom')}
           </div>
         </div>
-      </div>
-    </motion.div>
+      </motion.article>
+
+      {renderMoreOptionsMenu()}
+      {renderDeleteConfirmDialog()}
+    </>
   );
 }

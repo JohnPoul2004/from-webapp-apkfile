@@ -1,5 +1,4 @@
 import React, { useState, useEffect, useRef } from 'react';
-import { getApiUrl } from '../utils/apiConfig';
 import {
   Sparkles,
   Send,
@@ -33,6 +32,8 @@ import {
 } from 'lucide-react';
 import { motion, AnimatePresence } from 'motion/react';
 import { UserProfile, QuotaTierName } from '../types';
+import { getCycleAiPromptsUsed, setCycleAiUsageLocal } from '../data/quotaTiers';
+import { consumeAiQuotaWithBackend } from '../utils/quotaSyncClient';
 
 export interface ChatMessage {
   id: string;
@@ -224,16 +225,27 @@ export function GeminiView({
   const [isLoading, setIsLoading] = useState(false);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
 
-  // Monthly prompt quota tracking
-  const [monthlyPromptsUsed, setMonthlyPromptsUsed] = useState<number>(() => {
-    try {
-      const monthKey = getMonthKey();
-      const stored = localStorage.getItem(`dmm_gemini_monthly_prompts_${monthKey}`) || localStorage.getItem(`dmm_gemini_daily_prompts_${monthKey}`);
-      return stored ? parseInt(stored, 10) : 0;
-    } catch {
-      return 0;
-    }
-  });
+  // Monthly prompt quota tracking (cycle-aware & live-synced with resets)
+  const [monthlyPromptsUsed, setMonthlyPromptsUsed] = useState<number>(() =>
+    getCycleAiPromptsUsed()
+  );
+
+  useEffect(() => {
+    const syncUsage = () => {
+      setMonthlyPromptsUsed(getCycleAiPromptsUsed());
+    };
+    const handleReset = () => {
+      setMonthlyPromptsUsed(0);
+    };
+    window.addEventListener('dmm-gemini-quota-updated', syncUsage);
+    window.addEventListener('dmm-quota-state-updated', syncUsage);
+    window.addEventListener('dmm-quota-reset', handleReset);
+    return () => {
+      window.removeEventListener('dmm-gemini-quota-updated', syncUsage);
+      window.removeEventListener('dmm-quota-state-updated', syncUsage);
+      window.removeEventListener('dmm-quota-reset', handleReset);
+    };
+  }, []);
 
   // Calculate quota limits
   const { limit: quotaLimit, isUnlimited } = getGeminiQuotaLimit(activeQuotaTier);
@@ -461,7 +473,7 @@ export function GeminiView({
     setErrorMessage(null);
 
     try {
-      let response = await fetch(getApiUrl('/api/gemini/chat'), {
+      let response = await fetch('/api/gemini/chat', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
@@ -475,7 +487,7 @@ export function GeminiView({
       // Auto-retry once on 503 high demand spike
       if (response.status === 503) {
         await new Promise((resolve) => setTimeout(resolve, 1200));
-        response = await fetch(getApiUrl('/api/gemini/chat'), {
+        response = await fetch('/api/gemini/chat', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({
@@ -495,11 +507,12 @@ export function GeminiView({
 
       const newUsed = monthlyPromptsUsed + 1;
       setMonthlyPromptsUsed(newUsed);
-      try {
-        const monthKey = getMonthKey();
-        localStorage.setItem(`dmm_gemini_monthly_prompts_${monthKey}`, String(newUsed));
-        window.dispatchEvent(new Event('dmm-gemini-quota-updated'));
-      } catch {}
+      setCycleAiUsageLocal('gemini', newUsed);
+      void consumeAiQuotaWithBackend('gemini', 1).then((res) => {
+        if (res?.status) {
+          setMonthlyPromptsUsed(res.status.aiPromptsUsed);
+        }
+      }).catch(() => {});
 
       const assistantMessage: ChatMessage = {
         id: `assistant-${Date.now()}`,

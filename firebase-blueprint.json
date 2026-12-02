@@ -9,6 +9,18 @@
         "username": { "type": "string", "description": "Unique username" },
         "email": { "type": "string", "format": "email", "description": "User email address" },
         "quota": { "type": "number", "description": "User storage or upload quota" },
+        "activeQuotaTier": { "type": "string", "description": "Active subscription quota tier name" },
+        "quotaCycleId": { "type": "string", "description": "Current billing cycle identifier" },
+        "quotaCycleStartAt": { "type": "string", "format": "date-time", "description": "Current billing cycle start timestamp" },
+        "quotaLastResetAt": { "type": "string", "format": "date-time", "description": "Most recent automatic or manual monthly quota reset timestamp" },
+        "quotaNextResetAt": { "type": "string", "format": "date-time", "description": "Next scheduled automatic monthly quota reset timestamp" },
+        "quotaUsed": { "type": "number", "description": "Used item quota in the active billing cycle" },
+        "quotaLimit": { "type": "number", "description": "Total item quota limit for the active subscription plan" },
+        "quotaRemaining": { "type": "number", "description": "Remaining item quota in the active billing cycle" },
+        "quotaUsagePercent": { "type": "number", "description": "Quota usage percentage in the active billing cycle" },
+        "quotaStatus": { "type": "string", "description": "Calculated quota status (Available, Almost Reached, Limit Reached, Exceeded)" },
+        "quotaTimeZone": { "type": "string", "description": "User IANA time zone for billing cycle reset accuracy" },
+        "quotaResetSchedule": { "type": "string", "description": "Human-readable monthly reset schedule" },
         "createdAt": { "type": "string", "format": "date-time", "description": "Creation timestamp" }
       },
       "required": ["fullName", "username", "email"]
@@ -57,6 +69,9 @@
         "document": { "type": "string", "description": "Description or rich text" },
         "otherPhoto": { "type": "array", "description": "Array of additional photo items with badges and descriptions" },
         "section": { "type": "string", "description": "Dashboard section category" },
+        "visibility": { "type": "string", "description": "Visibility status (Public, Private, Unlisted)" },
+        "isDeleted": { "type": "boolean", "description": "Soft-deletion flag" },
+        "ownerUid": { "type": "string", "description": "Owner user UID" },
         "likesCount": { "type": "number", "description": "Total count of likes" },
         "likedUsers": { "type": "object", "description": "Map of user UIDs to boolean" },
         "reactions": { "type": "object", "description": "Map of user UIDs to emoji reaction" },
@@ -153,6 +168,33 @@
         "respondedAt": { "type": "string", "format": "date-time", "description": "Accept or Decline response timestamp" }
       },
       "required": ["itemId", "colName", "ownerUid", "collaboratorEmail", "role", "status"]
+    },
+    "EmbedHubPhoto": {
+      "title": "EmbedHubPhoto",
+      "description": "User saved photo URL reference for Embed Hub",
+      "type": "object",
+      "properties": {
+        "otherPhotoUrl": { "type": "string", "description": "HTTPS image URL saved in Firestore" },
+        "caption": { "type": "string", "description": "Optional photo caption" },
+        "userId": { "type": "string", "description": "UID of the owner user" },
+        "createdAt": { "type": "string", "format": "date-time", "description": "Creation timestamp" },
+        "updatedAt": { "type": "string", "format": "date-time", "description": "Update timestamp" }
+      },
+      "required": ["otherPhotoUrl", "userId"]
+    },
+    "QuotaHistoryEntry": {
+      "title": "QuotaHistoryEntry",
+      "description": "Audit log entry for monthly quota resets and snapshots",
+      "type": "object",
+      "properties": {
+        "timestamp": { "type": "string", "format": "date-time", "description": "Event timestamp" },
+        "category": { "type": "string", "description": "Quota category or Monthly Reset label" },
+        "previousUsage": { "type": "number", "description": "Usage before reset or update" },
+        "currentUsage": { "type": "number", "description": "Usage after reset or update" },
+        "resetType": { "type": "string", "enum": ["Auto", "Manual"], "description": "Whether reset was triggered automatically or manually" },
+        "isReset": { "type": "boolean", "description": "True when entry represents a cycle reset" }
+      },
+      "required": ["timestamp", "category", "previousUsage", "currentUsage", "resetType"]
     }
   },
   "firestore": {
@@ -195,6 +237,14 @@
     "/users/{userId}/sentCollaborations/{inviteId}": {
       "schema": "CollaborationInvite",
       "description": "Outgoing collaboration email invites sent by content owner"
+    },
+    "/users/{userId}/embedHubPhotos/{photoId}": {
+      "schema": "EmbedHubPhoto",
+      "description": "Dedicated user other photos uploaded via Embed Hub"
+    },
+    "/users/{userId}/quota_history/{entryId}": {
+      "schema": "QuotaHistoryEntry",
+      "description": "Monthly quota reset audit log entries and usage snapshots"
     }
   }
 }

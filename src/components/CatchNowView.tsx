@@ -1,5 +1,4 @@
 import React, { useState, useEffect, useMemo, useRef } from 'react';
-import { getApiUrl } from '../utils/apiConfig';
 import {
   Plus,
   Search,
@@ -653,7 +652,7 @@ export function CatchNowView({ currentUser, currentUserProfile }: CatchNowViewPr
     setFormError(null);
 
     try {
-      const response = await fetch(getApiUrl('/api/gemini/translate'), {
+      const response = await fetch('/api/gemini/translate', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
@@ -720,7 +719,7 @@ export function CatchNowView({ currentUser, currentUserProfile }: CatchNowViewPr
       const stateKey = `${optionIndex}-0`;
       setTranslatingMap((prev) => ({ ...prev, [stateKey]: true }));
       try {
-        const response = await fetch(getApiUrl('/api/gemini/translate'), {
+        const response = await fetch('/api/gemini/translate', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({

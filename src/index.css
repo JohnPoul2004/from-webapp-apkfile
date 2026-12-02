@@ -3,9 +3,76 @@
 @custom-variant dark (&:where(.dark, .dark *));
 
 :root {
+  color-scheme: light;
   --accent-primary: #eab308;
   --accent-primary-hover: #ca8a04;
   --accent-primary-text: #09090b;
+
+  /* Centralized Light Mode Chrome Tokens (Sidebar & Header Bar) */
+  --sidebar-bg: #ffffff;
+  --sidebar-surface: #f8fafc;
+  --sidebar-surface-hover: #f1f5f9;
+  --sidebar-border: #e2e8f0;
+  --sidebar-divider: #e2e8f0;
+  --sidebar-text: #0f172a;
+  --sidebar-text-muted: #64748b;
+  --sidebar-icon: #475569;
+  --sidebar-active-bg: #eff6ff;
+  --sidebar-active-border: #bfdbfe;
+  --sidebar-active-text: #1d4ed8;
+  --sidebar-active-icon: #2563eb;
+  --sidebar-active-indicator: #2563eb;
+  --sidebar-dropdown-bg: #ffffff;
+  --sidebar-dropdown-border: #e2e8f0;
+  --sidebar-shadow: 0 1px 3px rgba(15, 23, 42, 0.06), 0 8px 24px rgba(15, 23, 42, 0.04);
+
+  --header-bg: #ffffff;
+  --header-border: #e2e8f0;
+  --header-text: #0f172a;
+  --header-text-muted: #475569;
+  --header-icon: #475569;
+  --header-hover-bg: #f1f5f9;
+  --header-active-bg: #eff6ff;
+  --header-active-text: #2563eb;
+  --header-dropdown-bg: #ffffff;
+  --header-dropdown-border: #e2e8f0;
+  --header-submenu-bg: #f8fafc;
+  --header-shadow: 0 1px 2px rgba(15, 23, 42, 0.04);
+}
+
+.dark {
+  color-scheme: dark;
+
+  /* Centralized Dark Mode Chrome Tokens (Deep Navy Sidebar & Header Bar) */
+  --sidebar-bg: #0f172a;
+  --sidebar-surface: #1e293b;
+  --sidebar-surface-hover: #1e293b;
+  --sidebar-border: #1e293b;
+  --sidebar-divider: #1e293b;
+  --sidebar-text: #f8fafc;
+  --sidebar-text-muted: #94a3b8;
+  --sidebar-icon: #cbd5e1;
+  --sidebar-active-bg: rgba(37, 99, 235, 0.18);
+  --sidebar-active-border: rgba(59, 130, 246, 0.32);
+  --sidebar-active-text: #93c5fd;
+  --sidebar-active-icon: #60a5fa;
+  --sidebar-active-indicator: #60a5fa;
+  --sidebar-dropdown-bg: #0f172a;
+  --sidebar-dropdown-border: #334155;
+  --sidebar-shadow: 0 4px 20px rgba(2, 6, 23, 0.45);
+
+  --header-bg: #0f172a;
+  --header-border: #1e293b;
+  --header-text: #f8fafc;
+  --header-text-muted: #94a3b8;
+  --header-icon: #cbd5e1;
+  --header-hover-bg: #1e293b;
+  --header-active-bg: rgba(37, 99, 235, 0.2);
+  --header-active-text: #60a5fa;
+  --header-dropdown-bg: #0f172a;
+  --header-dropdown-border: #1e293b;
+  --header-submenu-bg: rgba(15, 23, 42, 0.72);
+  --header-shadow: 0 1px 3px rgba(2, 6, 23, 0.35);
 }
 
 [data-theme-color="none"] {
@@ -58,17 +125,14 @@
 
 @layer base {
   *, ::before, ::after {
-    font-family: 'Montserrat', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif !important;
+    font-family: 'Montserrat', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
   }
 
   html,
   body {
-    font-family: 'Montserrat', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif !important;
+    font-family: 'Montserrat', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
     -webkit-font-smoothing: antialiased;
     -moz-osx-font-smoothing: grayscale;
-    -webkit-tap-highlight-color: transparent;
-    padding-top: env(safe-area-inset-top);
-    padding-bottom: env(safe-area-inset-bottom);
   }
 
   html.dark,
@@ -83,7 +147,7 @@
   optgroup,
   select,
   textarea {
-    font-family: 'Montserrat', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif !important;
+    font-family: 'Montserrat', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
   }
 
   .menu-separator {
@@ -92,6 +156,20 @@
     opacity: 0.2;
     flex: 1;
   }
+}
+
+.font-broadcast-display {
+  font-family: 'Anton', 'Montserrat', -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif !important;
+}
+
+.font-broadcast-mono {
+  font-family: 'JetBrains Mono', ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace !important;
+}
+
+.theme-chrome-transition {
+  transition-property: background-color, border-color, color, box-shadow;
+  transition-duration: 220ms;
+  transition-timing-function: cubic-bezier(0.16, 1, 0.3, 1);
 }
 
 @keyframes shimmer {
@@ -121,6 +199,9 @@
 }
 
 @media (prefers-reduced-motion: reduce) {
+  .theme-chrome-transition {
+    transition-duration: 0ms !important;
+  }
   .animate-shimmer {
     animation: none !important;
     transform: none !important;
@@ -129,5 +210,6 @@
     animation: none !important;
   }
 }
+
 
 

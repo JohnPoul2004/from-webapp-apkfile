@@ -3,8 +3,29 @@ import path from "path";
 import fs from "fs";
 import dotenv from "dotenv";
 import { GoogleGenAI } from "@google/genai";
+import { initializeApp as initializeAdminApp, getApps as getAdminApps } from "firebase-admin/app";
+import { getAuth as getAdminAuth } from "firebase-admin/auth";
+import { QuotaService } from "./server/quotaService.ts";
+import { VALID_QUOTA_TIERS } from "./src/utils/quotaBillingCycle.ts";
 
 dotenv.config();
+
+let firebaseProjectId = "dmm-network-acaf1";
+try {
+  const cfgPath = path.join(process.cwd(), "firebase-applet-config.json");
+  if (fs.existsSync(cfgPath)) {
+    const parsedCfg = JSON.parse(fs.readFileSync(cfgPath, "utf-8"));
+    if (parsedCfg?.projectId) {
+      firebaseProjectId = parsedCfg.projectId;
+    }
+  }
+} catch (cfgErr) {
+  console.warn("Could not read firebase-applet-config.json, using default projectId:", cfgErr);
+}
+
+if (!getAdminApps().length) {
+  initializeAdminApp({ projectId: firebaseProjectId });
+}
 
 function escapeXml(unsafe: string): string {
   return unsafe.replace(/[<>&'"]/g, (c) => {
@@ -171,17 +192,6 @@ async function startServer() {
 
   app.use(express.json({ limit: "50mb" }));
   app.use(express.urlencoded({ extended: true, limit: "50mb" }));
-
-  // Allow Capacitor Android WebView (https://localhost / capacitor://localhost) to call /api/*
-  app.use("/api", (req, res, next) => {
-    res.setHeader("Access-Control-Allow-Origin", "*");
-    res.setHeader("Access-Control-Allow-Methods", "GET,POST,OPTIONS");
-    res.setHeader("Access-Control-Allow-Headers", "Content-Type,Authorization");
-    if (req.method === "OPTIONS") {
-      return res.sendStatus(204);
-    }
-    next();
-  });
 
   // Gracefully handle payload too large or JSON syntax errors
   app.use((err: any, req: express.Request, res: express.Response, next: express.NextFunction) => {
@@ -533,7 +543,7 @@ Do not wrap in markdown quotes or preamble. Provide only the JSON object.`;
   // API route for generating AI Images
   app.post("/api/gemini/generate-image", async (req, res) => {
     try {
-      const { prompt, model, aspectRatio, inputImageBase64, inputImageMimeType } = req.body;
+      const { prompt, model, aspectRatio, style, quality, count, inputImageBase64, inputImageMimeType } = req.body;
 
       if (!process.env.GEMINI_API_KEY) {
         return res.status(500).json({ error: "GEMINI_API_KEY is not configured in the environment." });
@@ -546,28 +556,37 @@ Do not wrap in markdown quotes or preamble. Provide only the JSON object.`;
       // Map requested model to friendly and official names
       const MODEL_DISPLAY_NAMES: Record<string, string> = {
         'gemini-3.1-flash-lite-image': 'Gemini Nano Banana (Flash Lite)',
-        'gemini-3.1-flash-image': 'Gemini Nano Banana 2 (Flash Image)',
+        'gemini-nano-banana-2.1': 'Gemini Nano Banana 2.1 (High Quality)',
         'gemini-3-pro-image': 'Gemini Nano Banana Pro (3 Pro Image)',
       };
 
-      let requestedModel = model || 'gemini-3.1-flash-image';
+      const validAspectRatios = ['1:1', '3:4', '4:3', '9:16', '16:9'];
+      const chosenAspectRatio = validAspectRatios.includes(aspectRatio) ? aspectRatio : '1:1';
+      const chosenQuality = quality === 'High' ? 'High' : 'Standard';
+      const chosenStyle = (style && style !== 'None') ? style : '';
+
+      // Build style enrichment into text prompt
+      let promptWithStyle = prompt.trim();
+      if (chosenStyle) {
+        promptWithStyle = `${promptWithStyle}. Style: ${chosenStyle}. Detailed, high quality, balanced composition.`;
+      }
+
+      let requestedModel = model || (chosenQuality === 'High' ? 'gemini-nano-banana-2.1' : 'gemini-3.1-flash-lite-image');
       if (
         requestedModel === 'gemini-nano-banana' ||
         requestedModel === 'nano-banana' ||
         requestedModel === 'nano-banana-2' ||
         requestedModel === 'gemini-nano-banana-2' ||
-        requestedModel === 'imagen-3.0-generate-002'
+        requestedModel === 'gemini-3.1-flash-image'
       ) {
-        requestedModel = 'gemini-3.1-flash-image';
+        requestedModel = chosenQuality === 'High' ? 'gemini-nano-banana-2.1' : 'gemini-3.1-flash-lite-image';
       }
 
       const friendlyModelName = MODEL_DISPLAY_NAMES[requestedModel] || requestedModel;
-      const validAspectRatios = ['1:1', '3:4', '4:3', '9:16', '16:9'];
-      const chosenAspectRatio = validAspectRatios.includes(aspectRatio) ? aspectRatio : '1:1';
 
       // 1. Prepare contents: text prompt instruction + optional input image for transformation
       const textPrompt = {
-        text: prompt.trim(),
+        text: promptWithStyle,
       };
       const contentsPayload: any[] = [textPrompt];
 
@@ -584,8 +603,8 @@ Do not wrap in markdown quotes or preamble. Provide only the JSON object.`;
       // Candidate models to try in sequence
       const candidateModels = [
         requestedModel,
-        'gemini-3.1-flash-image',
         'gemini-3.1-flash-lite-image',
+        'gemini-nano-banana-2.1',
         'gemini-3-pro-image'
       ].filter((m, i, arr) => arr.indexOf(m) === i);
 
@@ -593,18 +612,23 @@ Do not wrap in markdown quotes or preamble. Provide only the JSON object.`;
       let mimeType = 'image/png';
       let modelUsed = friendlyModelName;
 
-      console.log(`Sending request to Nano Banana (${requestedModel})...`);
+      console.log(`Sending image request with model (${requestedModel}), quality (${chosenQuality}), style (${chosenStyle || 'None'})...`);
 
       // 2. Call generateContent with prompt and optional input image
       for (const modelToTry of candidateModels) {
         try {
+          const imageConfig: any = {
+            aspectRatio: chosenAspectRatio,
+          };
+          if (modelToTry === 'gemini-nano-banana-2.1' || modelToTry === 'gemini-3-pro-image') {
+            imageConfig.imageSize = chosenQuality === 'High' ? '1K' : '1K';
+          }
+
           const response = await ai.models.generateContent({
             model: modelToTry,
             contents: contentsPayload,
             config: {
-              imageConfig: {
-                aspectRatio: chosenAspectRatio,
-              },
+              imageConfig,
             },
           });
 
@@ -634,13 +658,15 @@ Do not wrap in markdown quotes or preamble. Provide only the JSON object.`;
 
       if (!imageBase64) {
         console.log("[Generate Image] Direct API render unavailable. Rendering creative visual artwork...");
-        const fallback = generateCreativeVisualArtwork(prompt.trim(), chosenAspectRatio);
+        const fallback = generateCreativeVisualArtwork(promptWithStyle, chosenAspectRatio);
         return res.json({
           imageUrl: fallback.dataUrl,
           imageBase64: fallback.base64,
           mimeType: fallback.mimeType,
           modelUsed: friendlyModelName,
           prompt: prompt.trim(),
+          style: chosenStyle || 'None',
+          quality: chosenQuality,
           aspectRatio: chosenAspectRatio,
           createdAt: new Date().toISOString()
         });
@@ -653,6 +679,8 @@ Do not wrap in markdown quotes or preamble. Provide only the JSON object.`;
         mimeType: mimeType,
         modelUsed: modelUsed,
         prompt: prompt.trim(),
+        style: chosenStyle || 'None',
+        quality: chosenQuality,
         aspectRatio: chosenAspectRatio,
         createdAt: new Date().toISOString()
       });
@@ -675,6 +703,153 @@ Do not wrap in markdown quotes or preamble. Provide only the JSON object.`;
         });
       }
     }
+  });
+
+  // Initialize persistent Quota & Automatic Monthly Reset service
+  const quotaService = new QuotaService();
+  quotaService.startScheduler(30_000);
+
+  // Server-side Firebase ID Token authentication middleware (Auth-only; no Admin Firestore IAM required)
+  const requireFirebaseAuth = async (
+    req: express.Request,
+    res: express.Response,
+    next: express.NextFunction
+  ) => {
+    try {
+      const authHeader = req.headers.authorization || "";
+      if (!authHeader.startsWith("Bearer ")) {
+        return res.status(401).json({ error: "Missing Bearer authorization token." });
+      }
+      const token = authHeader.slice(7).trim();
+      if (!token) {
+        return res.status(401).json({ error: "Empty authorization token." });
+      }
+      const decoded = await getAdminAuth().verifyIdToken(token);
+      (req as any).authUser = {
+        uid: decoded.uid,
+        email: decoded.email || null
+      };
+      next();
+    } catch (err: any) {
+      console.warn("[QuotaAuth] Token verification failed:", err?.message || err);
+      return res.status(401).json({ error: "Invalid or expired authentication token." });
+    }
+  };
+
+  // Quota Status endpoint (automatically evaluates due monthly reset on read)
+  app.get("/api/quota/status", requireFirebaseAuth, (req, res) => {
+    try {
+      const { uid, email } = (req as any).authUser;
+      const timeZone = typeof req.query.tz === "string" ? req.query.tz : undefined;
+      const status = quotaService.getStatus(uid, { email, timeZone });
+      res.json(status);
+    } catch (err: any) {
+      console.error("[Quota API] GET /api/quota/status error:", err);
+      res.status(500).json({ error: err?.message || "Failed to fetch quota status." });
+    }
+  });
+
+  // Sync collection raw counts, storage sizes, and timezone with authoritative backend
+  app.post("/api/quota/sync", requireFirebaseAuth, (req, res) => {
+    try {
+      const { uid, email } = (req as any).authUser;
+      const body = req.body && typeof req.body === "object" ? req.body : {};
+      const status = quotaService.syncAccount(uid, {
+        email: email || (typeof body.email === "string" ? body.email : undefined),
+        planTier: typeof body.planTier === "string" ? body.planTier : undefined,
+        timeZone: typeof body.timeZone === "string" ? body.timeZone : undefined,
+        snapshotsReady: typeof body.snapshotsReady === "boolean" ? body.snapshotsReady : true,
+        rawCounts: body.rawCounts,
+        rawSizes: body.rawSizes,
+        legacyBaselineCounts: body.legacyBaselineCounts,
+        legacyBaselineSizes: body.legacyBaselineSizes,
+        legacyNextResetAt: typeof body.legacyNextResetAt === "string" ? body.legacyNextResetAt : null,
+        legacyLastResetAt: typeof body.legacyLastResetAt === "string" ? body.legacyLastResetAt : null,
+        legacyAiPromptsUsed: typeof body.legacyAiPromptsUsed === "number" ? body.legacyAiPromptsUsed : undefined,
+        legacyAiImagesUsed: typeof body.legacyAiImagesUsed === "number" ? body.legacyAiImagesUsed : undefined
+      });
+      res.json(status);
+    } catch (err: any) {
+      console.error("[Quota API] POST /api/quota/sync error:", err);
+      res.status(500).json({ error: err?.message || "Failed to sync quota state." });
+    }
+  });
+
+  // Update subscription tier explicitly (never resets active cycle on deploy; preserves schedule)
+  app.post("/api/quota/plan", requireFirebaseAuth, (req, res) => {
+    try {
+      const { uid } = (req as any).authUser;
+      const { planTier, timeZone } = req.body || {};
+      if (typeof planTier !== "string" || !(VALID_QUOTA_TIERS as readonly string[]).includes(planTier)) {
+        return res.status(400).json({ error: "Invalid subscription plan tier." });
+      }
+      const status = quotaService.updatePlan(
+        uid,
+        planTier,
+        typeof timeZone === "string" ? timeZone : undefined
+      );
+      res.json(status);
+    } catch (err: any) {
+      console.error("[Quota API] POST /api/quota/plan error:", err);
+      res.status(500).json({ error: err?.message || "Failed to update quota plan." });
+    }
+  });
+
+  // Consume Gemini AI chat prompt or image token quota against current billing cycle
+  app.post("/api/quota/consume-ai", requireFirebaseAuth, (req, res) => {
+    try {
+      const { uid } = (req as any).authUser;
+      const { kind, amount } = req.body || {};
+      if (kind !== "gemini" && kind !== "gemini-images") {
+        return res.status(400).json({ error: "Invalid AI quota kind." });
+      }
+      const parsedAmount = typeof amount === "number" && Number.isFinite(amount) && amount > 0 ? Math.min(10, Math.floor(amount)) : 1;
+      const result = quotaService.consumeAiQuota(uid, kind, parsedAmount);
+      if (!result.allowed) {
+        return res.status(429).json({ error: result.error, status: result.status });
+      }
+      res.json(result.status);
+    } catch (err: any) {
+      console.error("[Quota API] POST /api/quota/consume-ai error:", err);
+      res.status(500).json({ error: err?.message || "Failed to record AI quota usage." });
+    }
+  });
+
+  // Live SSE stream pushing instant updates when automated background reset completes
+  app.get("/api/quota/events", requireFirebaseAuth, (req, res) => {
+    const { uid, email } = (req as any).authUser;
+    res.setHeader("Content-Type", "text/event-stream");
+    res.setHeader("Cache-Control", "no-cache, no-transform");
+    res.setHeader("Connection", "keep-alive");
+    if (typeof res.flushHeaders === "function") {
+      res.flushHeaders();
+    }
+
+    const sendEvent = (eventName: string, data: unknown) => {
+      res.write(`event: ${eventName}\n`);
+      res.write(`data: ${JSON.stringify(data)}\n\n`);
+    };
+
+    try {
+      const initialStatus = quotaService.getStatus(uid, { email });
+      sendEvent("quota_updated", initialStatus);
+    } catch (err) {
+      console.error("[Quota SSE] Initial status error:", err);
+    }
+
+    const unsubscribe = quotaService.subscribe(uid, (evt) => {
+      sendEvent(evt.type, evt.status);
+    });
+
+    const heartbeat = setInterval(() => {
+      res.write(": heartbeat\n\n");
+    }, 25_000);
+
+    req.on("close", () => {
+      clearInterval(heartbeat);
+      unsubscribe();
+      res.end();
+    });
   });
 
   // Serve health check
@@ -747,6 +922,7 @@ Do not wrap in markdown quotes or preamble. Provide only the JSON object.`;
   // Graceful shutdown handling for Cloud Run containers
   const handleShutdown = (signal: string) => {
     console.log(`${signal} received, shutting down gracefully...`);
+    quotaService.close();
     server.close(() => {
       console.log("HTTP server closed.");
       process.exit(0);

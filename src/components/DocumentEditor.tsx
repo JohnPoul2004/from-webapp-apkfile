@@ -1,5 +1,5 @@
-import React, { useState, useRef, useEffect, useMemo } from 'react';
-import { getApiUrl } from '../utils/apiConfig';
+import React, { useState, useRef, useEffect, useMemo, useCallback } from 'react';
+import { createPortal } from 'react-dom';
 import {
   Heading1,
   Heading2,
@@ -13,28 +13,35 @@ import {
   Link as LinkIcon,
   Video,
   Eye,
-  Edit3,
+  Pencil,
   X,
   Check,
   Film,
-  Images,
-  Cloud,
-  Layers,
   Search,
   Loader2,
-  Calendar,
   Sparkles,
   Image as ImageIcon,
   UploadCloud,
   FileText,
-  Copy
+  Copy,
+  ChevronDown,
+  PlaySquare,
+  Globe,
+  Camera,
+  AtSign,
+  Clapperboard
 } from 'lucide-react';
 import { EmbedPlatform } from '../types';
 import { auth, db } from '../firebase';
-import { collection, onSnapshot, query, getDocs } from 'firebase/firestore';
+import { collection, onSnapshot, getDocs } from 'firebase/firestore';
 import { getLocalItems } from '../utils/firestoreHelper';
 import { readFileAsOptimizedDataUrl } from '../utils/imageHelper';
 import { EmbeddedFirestoreAlbumSlideshow } from './SlideshowPlayer';
+import { FirestoreSelectedPhoto } from './SelectOtherPhotoModal';
+import EmbedSlideshowModal, {
+  FirestorePhotoAlbum,
+  SelectedSlideshowAlbum
+} from './EmbedSlideshowModal';
 
 interface DocumentEditorProps {
   value: string;
@@ -43,16 +50,125 @@ interface DocumentEditorProps {
   currentOtherPhotos?: any[];
   title?: string;
   activeSubTab?: string;
+  existingSelectedPhotos?: FirestoreSelectedPhoto[];
+  onUpdateSelectedPhotos?: (photos: FirestoreSelectedPhoto[]) => void;
 }
 
-interface FirestorePhotoAlbum {
-  id: string;
-  title?: string;
-  description?: string;
-  coverPhoto?: string;
-  otherPhoto?: any[];
-  section?: string;
-  createdAt?: any;
+const FONT_WEIGHT_OPTIONS = [
+  { id: 'font-normal', label: 'Regular', weight: '400' },
+  { id: 'font-medium', label: 'Medium', weight: '500' },
+  { id: 'font-semibold', label: 'SemiBold', weight: '600' },
+  { id: 'font-bold', label: 'Bold', weight: '700' }
+] as const;
+
+type FontWeightOption = (typeof FONT_WEIGHT_OPTIONS)[number];
+
+const SOCIAL_VIDEO_PLATFORMS: Array<{
+  id: EmbedPlatform;
+  label: string;
+  icon: React.ReactNode;
+  iconBg: string;
+}> = [
+  {
+    id: 'YouTube',
+    label: 'YouTube',
+    icon: <PlaySquare size={14} className="text-rose-600 dark:text-rose-400" />,
+    iconBg: 'bg-rose-50 dark:bg-rose-950/50'
+  },
+  {
+    id: 'Facebook',
+    label: 'Facebook',
+    icon: <Globe size={14} className="text-blue-600 dark:text-blue-400" />,
+    iconBg: 'bg-blue-50 dark:bg-blue-950/50'
+  },
+  {
+    id: 'Instagram',
+    label: 'Instagram',
+    icon: <Camera size={14} className="text-pink-600 dark:text-pink-400" />,
+    iconBg: 'bg-pink-50 dark:bg-pink-950/50'
+  },
+  {
+    id: 'Threads',
+    label: 'Threads',
+    icon: <AtSign size={14} className="text-zinc-700 dark:text-zinc-300" />,
+    iconBg: 'bg-zinc-100 dark:bg-zinc-800'
+  },
+  {
+    id: 'Dailymotion',
+    label: 'Dailymotion',
+    icon: <Clapperboard size={14} className="text-indigo-600 dark:text-indigo-400" />,
+    iconBg: 'bg-indigo-50 dark:bg-indigo-950/50'
+  },
+  {
+    id: 'Image',
+    label: 'Image',
+    icon: <ImageIcon size={14} className="text-emerald-600 dark:text-emerald-400" />,
+    iconBg: 'bg-emerald-50 dark:bg-emerald-950/50'
+  }
+];
+
+function formatMarkdownPreviewHtml(part: string): string {
+  // Process line by line for lists, headings, and blockquotes while preserving existing HTML embed blocks
+  const lines = part.split('\n');
+  const processedLines: string[] = [];
+  let inList = false;
+
+  for (let i = 0; i < lines.length; i++) {
+    const line = lines[i];
+    const trimmed = line.trim();
+
+    if (/^[-*]\s+(.+)$/.test(trimmed)) {
+      const content = trimmed.replace(/^[-*]\s+/, '');
+      if (!inList) {
+        processedLines.push('<ul class="list-disc pl-5 my-2 space-y-1 text-zinc-800 dark:text-zinc-200">');
+        inList = true;
+      }
+      processedLines.push(`<li>${content}</li>`);
+      continue;
+    }
+
+    if (inList) {
+      processedLines.push('</ul>');
+      inList = false;
+    }
+
+    if (/^###\s+(.+)$/.test(trimmed)) {
+      const content = trimmed.replace(/^###\s+/, '');
+      processedLines.push(`<h3 class="text-base font-bold text-zinc-900 dark:text-zinc-100 mt-3 mb-1">${content}</h3>`);
+    } else if (/^##\s+(.+)$/.test(trimmed)) {
+      const content = trimmed.replace(/^##\s+/, '');
+      processedLines.push(`<h2 class="text-lg font-bold text-zinc-900 dark:text-zinc-100 mt-3.5 mb-1.5">${content}</h2>`);
+    } else if (/^#\s+(.+)$/.test(trimmed)) {
+      const content = trimmed.replace(/^#\s+/, '');
+      processedLines.push(`<h1 class="text-xl font-bold text-zinc-900 dark:text-zinc-50 mt-4 mb-2">${content}</h1>`);
+    } else if (/^>\s+(.+)$/.test(trimmed)) {
+      const content = trimmed.replace(/^>\s+/, '');
+      processedLines.push(
+        `<blockquote class="my-2.5 px-4 py-2.5 rounded-xl bg-zinc-50 dark:bg-zinc-800/60 border border-zinc-200/80 dark:border-zinc-700/70 italic text-zinc-600 dark:text-zinc-300">${content}</blockquote>`
+      );
+    } else {
+      processedLines.push(line);
+    }
+  }
+
+  if (inList) {
+    processedLines.push('</ul>');
+  }
+
+  return processedLines
+    .join('\n')
+    .replace(/<u>\s*(!\[(?:.*?)\]\((?:.*?)\))\s*<\/u>/gim, '$1')
+    .replace(/<u>\s*(<img[^>]*>)\s*<\/u>/gim, '$1')
+    .replace(/\*\*(.*?)\*\*/gim, '<strong class="font-bold text-zinc-900 dark:text-zinc-50">$1</strong>')
+    .replace(/\*(.*?)\*/gim, '<em class="italic">$1</em>')
+    .replace(
+      /!\[(.*?)\]\((.*?)\)/gim,
+      '<div class="my-3 aspect-video w-full rounded-xl overflow-hidden border border-zinc-200 dark:border-zinc-700 bg-zinc-950 not-prose no-underline flex items-center justify-center"><img src="$2" alt="$1" referrerPolicy="no-referrer" class="w-full h-full object-contain mx-auto block no-underline border-none" style="text-decoration: none;" /></div>'
+    )
+    .replace(
+      /(^|[^!])\[([^\]]+)\]\(([^)]+)\)/gim,
+      '$1<a href="$3" target="_blank" rel="noopener noreferrer" class="text-blue-600 dark:text-blue-400 underline font-medium hover:text-blue-700 dark:hover:text-blue-300">$2</a>'
+    );
 }
 
 export default function DocumentEditor({
@@ -64,7 +180,14 @@ export default function DocumentEditor({
   activeSubTab = ''
 }: DocumentEditorProps) {
   const textareaRef = useRef<HTMLTextAreaElement>(null);
+  const embedBtnRef = useRef<HTMLButtonElement>(null);
+  const embedMenuRef = useRef<HTMLDivElement>(null);
+  const weightBtnRef = useRef<HTMLButtonElement>(null);
+  const weightMenuRef = useRef<HTMLDivElement>(null);
+
   const [viewMode, setViewMode] = useState<'write' | 'preview'>('write');
+  const [selectedWeight, setSelectedWeight] = useState<FontWeightOption>(FONT_WEIGHT_OPTIONS[2]); // SemiBold default
+  const [showWeightMenu, setShowWeightMenu] = useState(false);
 
   // AI Generation State
   const [isGeneratingAI, setIsGeneratingAI] = useState(false);
@@ -82,7 +205,7 @@ export default function DocumentEditor({
     { name: 'Gemini 3.1 Flash Lite', id: 'gemini-3.1-flash-lite' },
     { name: 'Gemini 3 Flash Preview', id: 'gemini-3-flash-preview' },
     { name: 'Gemini Flash Latest', id: 'gemini-flash-latest' },
-    { name: 'Gemini Flash-Lite Latest', id: 'gemini-flash-lite-latest' },
+    { name: 'Gemini Flash-Lite Latest', id: 'gemini-flash-lite-latest' }
   ];
 
   // Link Modal
@@ -90,29 +213,62 @@ export default function DocumentEditor({
   const [linkTitle, setLinkTitle] = useState('');
   const [linkUrl, setLinkUrl] = useState('');
 
-  // Embed Modal
+  // Embed Modal & Sidebar
   const [embedModalPlatform, setEmbedModalPlatform] = useState<EmbedPlatform | null>(null);
   const [embedUrl, setEmbedUrl] = useState('');
   const [embedTextContent, setEmbedTextContent] = useState('');
   const [previewCopied, setPreviewCopied] = useState(false);
-  const [showEmbedDropdown, setShowEmbedDropdown] = useState(false);
+  const [showEmbedSidebar, setShowEmbedSidebar] = useState(false);
+  const [embedMenuPos, setEmbedMenuPos] = useState<{ top: number; left: number; openUp: boolean } | null>(null);
   const [imageUploadLoading, setImageUploadLoading] = useState(false);
 
   // My Photos from Firestore state
   const [firestoreAlbums, setFirestoreAlbums] = useState<FirestorePhotoAlbum[]>([]);
   const [loadingFirestoreAlbums, setLoadingFirestoreAlbums] = useState(false);
-  const [selectedAlbumId, setSelectedAlbumId] = useState<string | null>(null);
-  const [albumSearchQuery, setAlbumSearchQuery] = useState('');
+  const [albumLoadError, setAlbumLoadError] = useState<string | null>(null);
 
   // Fetch My Photos from Firestore
-  useEffect(() => {
+  const refreshFirestoreAlbums = useCallback(async () => {
     const user = auth.currentUser;
     if (!user) {
       setFirestoreAlbums([]);
+      setAlbumLoadError(null);
       return;
     }
 
     setLoadingFirestoreAlbums(true);
+    setAlbumLoadError(null);
+    try {
+      const colRef = collection(db, 'users', user.uid, 'photos');
+      const snap = await getDocs(colRef);
+      const firestoreDocs = snap.docs.map((d) => ({ id: d.id, ...d.data() } as FirestorePhotoAlbum));
+      const localDocs = getLocalItems(user.uid, 'photos') as FirestorePhotoAlbum[];
+      const map = new Map<string, FirestorePhotoAlbum>();
+      localDocs.forEach((it) => map.set(it.id, it));
+      firestoreDocs.forEach((it) => map.set(it.id, it));
+      setFirestoreAlbums(Array.from(map.values()));
+    } catch (err: any) {
+      console.warn('Firestore fetch error on photos:', err);
+      const localDocs = getLocalItems(user.uid, 'photos') as FirestorePhotoAlbum[];
+      setFirestoreAlbums(localDocs);
+      if (localDocs.length === 0) {
+        setAlbumLoadError(err?.message || 'Unable to connect to Firestore photo albums.');
+      }
+    } finally {
+      setLoadingFirestoreAlbums(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    const user = auth.currentUser;
+    if (!user) {
+      setFirestoreAlbums([]);
+      setAlbumLoadError(null);
+      return;
+    }
+
+    setLoadingFirestoreAlbums(true);
+    setAlbumLoadError(null);
     const colRef = collection(db, 'users', user.uid, 'photos');
 
     const unsub = onSnapshot(
@@ -123,19 +279,16 @@ export default function DocumentEditor({
         const map = new Map<string, FirestorePhotoAlbum>();
         localDocs.forEach((it) => map.set(it.id, it));
         firestoreDocs.forEach((it) => map.set(it.id, it));
-        const list = Array.from(map.values());
-        setFirestoreAlbums(list);
-        if (list.length > 0 && !selectedAlbumId) {
-          setSelectedAlbumId(list[0].id);
-        }
+        setFirestoreAlbums(Array.from(map.values()));
+        setAlbumLoadError(null);
         setLoadingFirestoreAlbums(false);
       },
       (err) => {
         console.warn('Firestore snapshot error on photos:', err);
         const localDocs = getLocalItems(user.uid, 'photos') as FirestorePhotoAlbum[];
         setFirestoreAlbums(localDocs);
-        if (localDocs.length > 0 && !selectedAlbumId) {
-          setSelectedAlbumId(localDocs[0].id);
+        if (localDocs.length === 0) {
+          setAlbumLoadError(err?.message || 'Unable to load photo albums from Firestore.');
         }
         setLoadingFirestoreAlbums(false);
       }
@@ -144,45 +297,95 @@ export default function DocumentEditor({
     return () => unsub();
   }, []);
 
-  // Filtered albums by search query
-  const filteredAlbums = useMemo(() => {
-    if (!albumSearchQuery.trim()) return firestoreAlbums;
-    const q = albumSearchQuery.toLowerCase().trim();
-    return firestoreAlbums.filter(
-      (a) =>
-        (a.title && a.title.toLowerCase().includes(q)) ||
-        (a.description && a.description.toLowerCase().includes(q)) ||
-        (a.section && a.section.toLowerCase().includes(q))
-    );
-  }, [firestoreAlbums, albumSearchQuery]);
+  // Compute Embed Sidebar position & handle outside click / Escape
+  const updateEmbedMenuPosition = useCallback(() => {
+    const anchor = embedBtnRef.current;
+    if (!anchor || typeof window === 'undefined') return;
+    const rect = anchor.getBoundingClientRect();
+    const vw = window.innerWidth;
+    const vh = window.innerHeight;
+    const menuWidth = Math.min(264, vw - 24);
+    const estimatedHeight = 420;
+    const openUp = rect.bottom + estimatedHeight > vh - 12 && rect.top > estimatedHeight * 0.65;
+    const top = openUp ? Math.max(12, rect.top - 8) : Math.min(vh - 12, rect.bottom + 8);
+    const idealLeft = rect.left;
+    const left = Math.max(12, Math.min(idealLeft, vw - menuWidth - 12));
+    setEmbedMenuPos({ top, left, openUp });
+  }, []);
 
-  // Selected album object
-  const selectedAlbum = useMemo(() => {
-    return firestoreAlbums.find((a) => a.id === selectedAlbumId) || null;
-  }, [firestoreAlbums, selectedAlbumId]);
+  useEffect(() => {
+    if (!showEmbedSidebar) return;
+    updateEmbedMenuPosition();
+
+    const handleDown = (e: MouseEvent) => {
+      const target = e.target as Node;
+      if (!embedMenuRef.current?.contains(target) && !embedBtnRef.current?.contains(target)) {
+        setShowEmbedSidebar(false);
+      }
+    };
+    const handleKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        setShowEmbedSidebar(false);
+        embedBtnRef.current?.focus();
+      }
+    };
+
+    document.addEventListener('mousedown', handleDown);
+    document.addEventListener('keydown', handleKey);
+    window.addEventListener('resize', updateEmbedMenuPosition);
+    window.addEventListener('scroll', updateEmbedMenuPosition, true);
+    return () => {
+      document.removeEventListener('mousedown', handleDown);
+      document.removeEventListener('keydown', handleKey);
+      window.removeEventListener('resize', updateEmbedMenuPosition);
+      window.removeEventListener('scroll', updateEmbedMenuPosition, true);
+    };
+  }, [showEmbedSidebar, updateEmbedMenuPosition]);
+
+  // Weight dropdown outside click / Escape
+  useEffect(() => {
+    if (!showWeightMenu) return;
+    const handleDown = (e: MouseEvent) => {
+      const target = e.target as Node;
+      if (!weightMenuRef.current?.contains(target) && !weightBtnRef.current?.contains(target)) {
+        setShowWeightMenu(false);
+      }
+    };
+    const handleKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        setShowWeightMenu(false);
+        weightBtnRef.current?.focus();
+      }
+    };
+    document.addEventListener('mousedown', handleDown);
+    document.addEventListener('keydown', handleKey);
+    return () => {
+      document.removeEventListener('mousedown', handleDown);
+      document.removeEventListener('keydown', handleKey);
+    };
+  }, [showWeightMenu]);
 
   const handleGenerateAI = async () => {
     if (!aiPromptInput.trim()) return;
     setIsGeneratingAI(true);
     setAiError('');
     try {
-      // Strip large inline base64 images to keep request payload tiny and prevent 413 Payload Too Large
       const cleanContext = (value || '')
         .replace(/data:image\/[^;]+;base64,[A-Za-z0-9+/=]+/g, '[Image]')
         .slice(0, 15000);
 
-      const response = await fetch(getApiUrl('/api/gemini/generate-description'), {
+      const response = await fetch('/api/gemini/generate-description', {
         method: 'POST',
         headers: {
-          'Content-Type': 'application/json',
+          'Content-Type': 'application/json'
         },
         body: JSON.stringify({
           title: title || '',
           contentType: activeSubTab || 'post',
           contextText: cleanContext,
           aiPromptInput: aiPromptInput.trim(),
-          model: selectedModel,
-        }),
+          model: selectedModel
+        })
       });
 
       let data: any = null;
@@ -199,8 +402,14 @@ export default function DocumentEditor({
       }
 
       if (!response.ok || !data) {
-        if (response.status === 413 || data?.error?.includes('entity too large') || data?.error?.includes('Payload too large')) {
-          throw new Error('The document content is too large. Please remove large embedded images before generating AI description.');
+        if (
+          response.status === 413 ||
+          data?.error?.includes('entity too large') ||
+          data?.error?.includes('Payload too large')
+        ) {
+          throw new Error(
+            'The document content is too large. Please remove large embedded images before generating AI description.'
+          );
         }
         throw new Error(data?.error || 'AI service is temporarily busy. Please retry in a few moments.');
       }
@@ -224,7 +433,6 @@ export default function DocumentEditor({
           const spacing = value && !value.endsWith('\n') ? '\n\n' : '';
           onChange(value + spacing + data.text);
         }
-        // Successfully generated and inserted! Clear and close the modal popup.
         setShowAIModal(false);
         setAiPromptInput('');
       } else if (data?.error) {
@@ -233,9 +441,18 @@ export default function DocumentEditor({
     } catch (err: any) {
       console.error('AI Generation Error:', err);
       let errMsg = err?.message || 'Error generating AI description';
-      if (errMsg.includes('PayloadTooLargeError') || errMsg.includes('entity too large') || errMsg.includes('413')) {
-        errMsg = 'The document content is too large. Please remove large embedded images before generating AI description.';
-      } else if (errMsg.includes('Unexpected token') || errMsg.includes('is not valid JSON') || errMsg.includes('<!doctype')) {
+      if (
+        errMsg.includes('PayloadTooLargeError') ||
+        errMsg.includes('entity too large') ||
+        errMsg.includes('413')
+      ) {
+        errMsg =
+          'The document content is too large. Please remove large embedded images before generating AI description.';
+      } else if (
+        errMsg.includes('Unexpected token') ||
+        errMsg.includes('is not valid JSON') ||
+        errMsg.includes('<!doctype')
+      ) {
         errMsg = 'The AI service is experiencing high traffic. Please retry in a few moments.';
       }
       setAiError(errMsg);
@@ -244,8 +461,11 @@ export default function DocumentEditor({
     }
   };
 
-  // Helper to wrap or insert text in the textarea
+  // Helper to wrap or insert text in the textarea (auto-switches to write mode if preview is active)
   const insertFormatting = (prefix: string, suffix = '', placeholderText = 'text') => {
+    if (viewMode !== 'write') {
+      setViewMode('write');
+    }
     const textarea = textareaRef.current;
     if (!textarea) {
       onChange(value + prefix + placeholderText + suffix);
@@ -282,8 +502,8 @@ export default function DocumentEditor({
 
   const handleSaveLink = () => {
     if (!linkUrl.trim()) return;
-    const title = linkTitle.trim() || linkUrl.trim();
-    const linkMarkdown = `[${title}](${linkUrl.trim()})`;
+    const titleVal = linkTitle.trim() || linkUrl.trim();
+    const linkMarkdown = `[${titleVal}](${linkUrl.trim()})`;
 
     const textarea = textareaRef.current;
     if (textarea) {
@@ -301,23 +521,33 @@ export default function DocumentEditor({
     setLinkUrl('');
   };
 
-  const handleInsertSlideshowEmbed = (albumId?: string, albumTitle?: string) => {
-    let embedTag = `\n[embed:slideshow-photos]\n`;
-    if (albumId) {
-      embedTag = `\n[embed:slideshow-photos id="${albumId}" title="${(albumTitle || 'Photos Album').replace(/"/g, "'")}"]\n`;
-    }
+  const handleInsertMultipleSlideshows = async (selectedAlbums: SelectedSlideshowAlbum[]) => {
+    if (selectedAlbums.length === 0) return;
+
+    const tags = selectedAlbums
+      .map((album) =>
+        album.id
+          ? `[embed:slideshow-photos id="${album.id}" title="${(album.title || 'Photos Album').replace(/"/g, "'")}"]`
+          : `[embed:slideshow-photos]`
+      )
+      .join('\n');
+
+    const embedBlock = `\n${tags}\n`;
+
     const textarea = textareaRef.current;
     if (textarea) {
       const start = textarea.selectionStart;
       const end = textarea.selectionEnd;
       const before = value.substring(0, start);
       const after = value.substring(end);
-      onChange(`${before}${embedTag}${after}`);
+      onChange(`${before}${embedBlock}${after}`);
     } else {
-      onChange(value + embedTag);
+      onChange(value + embedBlock);
     }
+
+    await new Promise((resolve) => setTimeout(resolve, 160));
+    setShowEmbedSidebar(false);
     setEmbedModalPlatform(null);
-    setShowEmbedDropdown(false);
   };
 
   const handleCopyPreviewText = async () => {
@@ -341,17 +571,10 @@ export default function DocumentEditor({
   };
 
   const handleSaveEmbed = () => {
-    if (embedModalPlatform === 'Slideshow Photos') {
-      if (selectedAlbum) {
-        handleInsertSlideshowEmbed(selectedAlbum.id, selectedAlbum.title);
-      }
-      return;
-    }
-
     if (embedModalPlatform === 'Text') {
       if (!embedTextContent.trim()) return;
       const cleanText = embedTextContent.trim();
-      const embedTag = `\n<div class="embed-text my-3 p-4 rounded-2xl bg-zinc-50 border border-zinc-200 text-zinc-800 shadow-2xs"><p class="text-xs sm:text-sm font-medium leading-relaxed whitespace-pre-wrap">${cleanText}</p></div>\n`;
+      const embedTag = `\n<div class="embed-text my-3 p-4 rounded-2xl bg-zinc-50 dark:bg-zinc-800/70 border border-zinc-200 dark:border-zinc-700 text-zinc-800 dark:text-zinc-100 shadow-2xs"><p class="text-xs sm:text-sm font-medium leading-relaxed whitespace-pre-wrap">${cleanText}</p></div>\n`;
 
       const textarea = textareaRef.current;
       if (textarea) {
@@ -379,18 +602,17 @@ export default function DocumentEditor({
       const match = url.match(/(?:youtu\.be\/|youtube\.com\/(?:embed\/|v\/|watch\?v=|watch\?.+&v=))([\w-]{11})/);
       if (match) videoId = match[1];
       const embedSrc = videoId ? `https://www.youtube.com/embed/${videoId}` : url;
-      embedTag = `\n<div class="embed-youtube my-3 aspect-video w-full max-w-xl rounded-xl overflow-hidden border border-zinc-200"><iframe src="${embedSrc}" class="w-full h-full" allowfullscreen></iframe></div>\n`;
+      embedTag = `\n<div class="embed-youtube my-3 aspect-video w-full max-w-xl rounded-xl overflow-hidden border border-zinc-200 dark:border-zinc-700"><iframe src="${embedSrc}" class="w-full h-full" allowfullscreen></iframe></div>\n`;
     } else if (embedModalPlatform === 'Dailymotion') {
       let videoId = '';
       const match = url.match(/dai\.ly\/([a-zA-Z0-9]+)|dailymotion\.com\/video\/([a-zA-Z0-9]+)/);
       if (match) videoId = match[1] || match[2];
       const embedSrc = videoId ? `https://www.dailymotion.com/embed/video/${videoId}` : url;
-      embedTag = `\n<div class="embed-dailymotion my-3 aspect-video w-full max-w-xl rounded-xl overflow-hidden border border-zinc-200"><iframe src="${embedSrc}" class="w-full h-full" allowfullscreen></iframe></div>\n`;
+      embedTag = `\n<div class="embed-dailymotion my-3 aspect-video w-full max-w-xl rounded-xl overflow-hidden border border-zinc-200 dark:border-zinc-700"><iframe src="${embedSrc}" class="w-full h-full" allowfullscreen></iframe></div>\n`;
     } else if (embedModalPlatform === 'Image') {
       embedTag = `\n![Image](${url})\n`;
     } else {
-      // Facebook, Instagram, Threads
-      embedTag = `\n<div class="embed-${embedModalPlatform.toLowerCase()} my-3 p-4 rounded-xl bg-zinc-100 border border-zinc-200"><p class="text-xs font-semibold text-zinc-700 mb-1">${embedModalPlatform} Post</p><a href="${url}" target="_blank" rel="noopener noreferrer" class="text-xs text-blue-600 underline break-all">${url}</a></div>\n`;
+      embedTag = `\n<div class="embed-${embedModalPlatform.toLowerCase()} my-3 p-4 rounded-xl bg-zinc-100 dark:bg-zinc-800 border border-zinc-200 dark:border-zinc-700"><p class="text-xs font-semibold text-zinc-700 dark:text-zinc-200 mb-1">${embedModalPlatform} Post</p><a href="${url}" target="_blank" rel="noopener noreferrer" class="text-xs text-blue-600 dark:text-blue-400 underline break-all">${url}</a></div>\n`;
     }
 
     const textarea = textareaRef.current;
@@ -408,301 +630,459 @@ export default function DocumentEditor({
     setEmbedUrl('');
   };
 
+  // Preview chunks split by slideshow embed tags
+  const previewChunks = useMemo(() => {
+    if (!value.trim()) return [];
+    return value.split(
+      /(\[embed:slideshow-photos(?:\s+id="[^"]*")?(?:\s+title="[^"]*")?\]|\[embed:slideshow-photos:[^\]]+\]|\[slideshow-photos\])/gi
+    );
+  }, [value]);
+
+  const toolbarBtnClass =
+    'inline-flex items-center justify-center gap-1.5 px-2.5 min-h-[38px] sm:min-h-[34px] rounded-lg text-xs font-medium text-zinc-700 dark:text-zinc-200 hover:bg-zinc-200/70 dark:hover:bg-zinc-700/80 active:bg-zinc-200 dark:active:bg-zinc-700 transition-colors cursor-pointer whitespace-nowrap shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500';
+
   return (
-    <div className="border border-zinc-300 rounded-xl overflow-hidden bg-white focus-within:border-zinc-900 focus-within:ring-1 focus-within:ring-zinc-900/10">
+    <div className="border border-zinc-200/90 dark:border-zinc-800 rounded-2xl bg-white dark:bg-zinc-900 shadow-2xs focus-within:border-blue-500/70 dark:focus-within:border-blue-500/70 focus-within:ring-2 focus-within:ring-blue-500/10 transition-all overflow-hidden">
       {aiError && (
-        <div className="bg-rose-50 border-b border-rose-100 px-3 py-1.5 flex items-center justify-between gap-2 text-rose-800 text-[11px] font-semibold">
+        <div className="bg-rose-50 dark:bg-rose-950/40 border-b border-rose-100 dark:border-rose-900/60 px-4 py-2 flex items-center justify-between gap-2 text-rose-800 dark:text-rose-200 text-xs font-semibold">
           <span>{aiError}</span>
           <button
             type="button"
             onClick={() => setAiError('')}
-            className="text-rose-500 hover:text-rose-700 font-bold"
+            className="text-rose-600 dark:text-rose-300 hover:text-rose-800 dark:hover:text-rose-100 font-bold cursor-pointer shrink-0"
           >
             Dismiss
           </button>
         </div>
       )}
-      {/* DOCUMENT BUTTONS TOOLBAR */}
-      <div className="bg-zinc-50 border-b border-zinc-200 p-2 flex flex-wrap items-center justify-between gap-1.5 text-xs select-none">
-        {/* Formatting Group */}
-        <div className="flex flex-wrap items-center gap-1">
-          {/* Heading 1 */}
-          <button
-            type="button"
-            title="Heading 1"
-            onClick={() => insertFormatting('# ', '\n', 'Heading 1')}
-            className="p-1.5 rounded hover:bg-zinc-200 text-zinc-700 font-bold transition-colors cursor-pointer flex items-center gap-1"
-          >
-            <Heading1 size={15} />
-            <span className="hidden sm:inline text-[11px]">H1</span>
-          </button>
 
-          {/* Heading 2 */}
-          <button
-            type="button"
-            title="Heading 2"
-            onClick={() => insertFormatting('## ', '\n', 'Heading 2')}
-            className="p-1.5 rounded hover:bg-zinc-200 text-zinc-700 font-bold transition-colors cursor-pointer flex items-center gap-1"
-          >
-            <Heading2 size={15} />
-            <span className="hidden sm:inline text-[11px]">H2</span>
-          </button>
-
-          {/* Heading 3 */}
-          <button
-            type="button"
-            title="Heading 3"
-            onClick={() => insertFormatting('### ', '\n', 'Heading 3')}
-            className="p-1.5 rounded hover:bg-zinc-200 text-zinc-700 font-bold transition-colors cursor-pointer flex items-center gap-1"
-          >
-            <Heading3 size={15} />
-            <span className="hidden sm:inline text-[11px]">H3</span>
-          </button>
-
-          {/* Text */}
-          <button
-            type="button"
-            title="Text (Paragraph)"
-            onClick={() => insertFormatting('\n', '\n', 'Regular text')}
-            className="p-1.5 rounded hover:bg-zinc-200 text-zinc-700 transition-colors cursor-pointer flex items-center gap-1"
-          >
-            <Type size={15} />
-            <span className="hidden sm:inline text-[11px]">Text</span>
-          </button>
-
-          <span className="h-4 w-px bg-zinc-300 mx-0.5" />
-
-          {/* List */}
-          <button
-            type="button"
-            title="List"
-            onClick={() => insertFormatting('- ', '\n', 'List item')}
-            className="p-1.5 rounded hover:bg-zinc-200 text-zinc-700 transition-colors cursor-pointer flex items-center gap-1"
-          >
-            <List size={15} />
-            <span className="hidden md:inline text-[11px]">List</span>
-          </button>
-
-          {/* Quote */}
-          <button
-            type="button"
-            title="Quote"
-            onClick={() => insertFormatting('> ', '\n', 'Quote text')}
-            className="p-1.5 rounded hover:bg-zinc-200 text-zinc-700 transition-colors cursor-pointer flex items-center gap-1"
-          >
-            <Quote size={15} />
-            <span className="hidden md:inline text-[11px]">Quote</span>
-          </button>
-
-          <span className="h-4 w-px bg-zinc-300 mx-0.5" />
-
-          {/* Underline */}
-          <button
-            type="button"
-            title="Underline"
-            onClick={() => insertFormatting('<u>', '</u>', 'underlined')}
-            className="p-1.5 rounded hover:bg-zinc-200 text-zinc-700 transition-colors cursor-pointer flex items-center gap-1"
-          >
-            <UnderlineIcon size={15} />
-            <span className="hidden md:inline text-[11px]">Underline</span>
-          </button>
-
-          {/* Bold */}
-          <button
-            type="button"
-            title="Bold"
-            onClick={() => insertFormatting('**', '**', 'bold text')}
-            className="p-1.5 rounded hover:bg-zinc-200 text-zinc-700 font-bold transition-colors cursor-pointer flex items-center gap-1"
-          >
-            <BoldIcon size={15} />
-            <span className="hidden md:inline text-[11px]">Bold</span>
-          </button>
-
-          {/* Italic */}
-          <button
-            type="button"
-            title="Italic"
-            onClick={() => insertFormatting('*', '*', 'italic text')}
-            className="p-1.5 rounded hover:bg-zinc-200 text-zinc-700 italic transition-colors cursor-pointer flex items-center gap-1"
-          >
-            <ItalicIcon size={15} />
-            <span className="hidden md:inline text-[11px]">Italic</span>
-          </button>
-
-          {/* SemiBold */}
-          <button
-            type="button"
-            title="SemiBold"
-            onClick={() => insertFormatting('<span class="font-semibold">', '</span>', 'semibold text')}
-            className="p-1.5 rounded hover:bg-zinc-200 text-zinc-800 font-semibold transition-colors cursor-pointer"
-          >
-            <span className="text-[11px]">SemiBold</span>
-          </button>
-
-          <span className="h-4 w-px bg-zinc-300 mx-0.5" />
-
-          {/* Link Button */}
-          <button
-            type="button"
-            title="Link (Title with Text Value + Link -> Save)"
-            onClick={handleOpenLinkModal}
-            className="p-1.5 rounded hover:bg-zinc-200 text-zinc-700 transition-colors cursor-pointer flex items-center gap-1 bg-zinc-100 border border-zinc-200"
-          >
-            <LinkIcon size={14} className="text-blue-600" />
-            <span className="font-semibold text-[11px]">Link</span>
-          </button>
-
-          <span className="h-4 w-px bg-zinc-300 mx-0.5" />
-
-          {/* Generate AI Button */}
-          <button
-            type="button"
-            title="Generate description/content using AI"
-            onClick={() => {
-              setAiPromptInput('');
-              setAiError('');
-              setShowAIModal(true);
-            }}
-            className="p-1.5 rounded hover:bg-zinc-200 transition-colors cursor-pointer flex items-center gap-1 bg-amber-50 border border-amber-200 text-amber-900 font-extrabold"
-          >
-            <Sparkles size={14} className="text-amber-600 fill-amber-500 animate-pulse" />
-            <span className="text-[11px]">Generate AI</span>
-          </button>
-
-          {/* Embed Dropdown / Options */}
-          <div className="relative">
+      {/* MULTI-ROW RICH TEXT EDITOR TOOLBAR */}
+      <div
+        role="toolbar"
+        aria-label="Rich text formatting toolbar"
+        className="bg-zinc-50/85 dark:bg-zinc-800/60 border-b border-zinc-200/80 dark:border-zinc-800 px-3 py-2.5 sm:px-4 sm:py-2.5 space-y-2 select-none"
+      >
+        {/* ROW 1: Headings, Paragraph, List, Quote + Write/Preview Mode Tabs */}
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="flex flex-wrap items-center gap-1 min-w-0">
             <button
               type="button"
-              title="Embed: Text, YouTube, Facebook, Instagram, Threads, Dailymotion, Slideshow Photos"
-              onClick={() => setShowEmbedDropdown(!showEmbedDropdown)}
-              className="p-1.5 rounded hover:bg-zinc-200 text-zinc-700 transition-colors cursor-pointer flex items-center gap-1 bg-zinc-100 border border-zinc-200"
+              title="Heading 1"
+              aria-label="Heading 1"
+              onClick={() => insertFormatting('# ', '\n', 'Heading 1')}
+              className={toolbarBtnClass}
             >
-              <Video size={14} className="text-purple-600" />
-              <span className="font-semibold text-[11px]">Embed</span>
+              <Heading1 size={15} className="text-zinc-600 dark:text-zinc-300 shrink-0" />
+              <span className="font-semibold">H1</span>
             </button>
 
-            {showEmbedDropdown && (
-              <div className="absolute left-0 mt-1 w-52 bg-white border border-zinc-200 rounded-xl shadow-xl z-20 py-1.5">
-                <div className="px-3 py-1 text-[10px] font-bold text-zinc-400 uppercase tracking-wider">
-                  Social & Video
-                </div>
-                {(['YouTube', 'Facebook', 'Instagram', 'Threads', 'Dailymotion', 'Image'] as EmbedPlatform[]).map((p) => (
-                  <button
-                    key={p}
-                    type="button"
-                    onClick={() => {
-                      setEmbedModalPlatform(p);
-                      setShowEmbedDropdown(false);
-                      setEmbedUrl('');
-                    }}
-                    className="w-full text-left px-3 py-1.5 text-xs font-semibold text-zinc-700 hover:bg-zinc-100 transition-colors cursor-pointer flex items-center justify-between"
-                  >
-                    <div className="flex items-center gap-2">
-                      {p === 'Image' ? <ImageIcon size={13} className="text-emerald-600" /> : null}
-                      <span>{p}</span>
-                    </div>
-                  </button>
-                ))}
+            <button
+              type="button"
+              title="Heading 2"
+              aria-label="Heading 2"
+              onClick={() => insertFormatting('## ', '\n', 'Heading 2')}
+              className={toolbarBtnClass}
+            >
+              <Heading2 size={15} className="text-zinc-600 dark:text-zinc-300 shrink-0" />
+              <span className="font-semibold">H2</span>
+            </button>
 
-                <div className="h-px bg-zinc-100 my-1" />
+            <button
+              type="button"
+              title="Heading 3"
+              aria-label="Heading 3"
+              onClick={() => insertFormatting('### ', '\n', 'Heading 3')}
+              className={toolbarBtnClass}
+            >
+              <Heading3 size={15} className="text-zinc-600 dark:text-zinc-300 shrink-0" />
+              <span className="font-semibold">H3</span>
+            </button>
 
-                <div className="px-3 py-1 text-[10px] font-bold text-zinc-400 uppercase tracking-wider">
-                  Text & Content
-                </div>
-                <button
-                  type="button"
-                  onClick={() => {
-                    setEmbedModalPlatform('Text');
-                    setShowEmbedDropdown(false);
-                    setEmbedTextContent('');
-                    setPreviewCopied(false);
-                  }}
-                  className="w-full text-left px-3 py-1.5 text-xs font-semibold text-zinc-700 hover:bg-zinc-100 transition-colors cursor-pointer flex items-center justify-between"
-                >
-                  <div className="flex items-center gap-2">
-                    <FileText size={13} className="text-blue-600" />
-                    <span className="font-bold text-zinc-900">Text</span>
-                  </div>
-                  <span className="text-[10px] text-blue-600 font-medium bg-blue-50 px-1.5 py-0.5 rounded">Block</span>
-                </button>
+            <button
+              type="button"
+              title="Paragraph text"
+              aria-label="Paragraph text"
+              onClick={() => insertFormatting('\n', '\n', 'Regular text')}
+              className={toolbarBtnClass}
+            >
+              <Type size={15} className="text-zinc-600 dark:text-zinc-300 shrink-0" />
+              <span>Text</span>
+            </button>
 
-                <div className="h-px bg-zinc-100 my-1" />
+            <span className="hidden sm:inline-block h-4 w-px bg-zinc-200 dark:bg-zinc-700 mx-1" aria-hidden="true" />
 
-                <div className="px-3 py-1 text-[10px] font-bold text-zinc-400 uppercase tracking-wider">
-                  Photos
-                </div>
-                <button
-                  type="button"
-                  onClick={() => {
-                    setEmbedModalPlatform('Slideshow Photos');
-                    setShowEmbedDropdown(false);
-                  }}
-                  className="w-full text-left px-3 py-2 text-xs font-bold text-amber-700 bg-amber-50/60 hover:bg-amber-100/80 transition-colors cursor-pointer flex items-center gap-2"
-                >
-                  <Film size={14} className="text-amber-600 shrink-0" />
-                  <div className="min-w-0">
-                    <span className="block font-bold">Slideshow Photos</span>
-                    <span className="block text-[10px] text-amber-800/70 font-normal">Other Photos field only</span>
-                  </div>
-                </button>
-              </div>
-            )}
+            <button
+              type="button"
+              title="Bulleted List"
+              aria-label="Bulleted List"
+              onClick={() => insertFormatting('- ', '\n', 'List item')}
+              className={toolbarBtnClass}
+            >
+              <List size={15} className="text-zinc-600 dark:text-zinc-300 shrink-0" />
+              <span className="hidden xs:inline sm:inline">List</span>
+            </button>
+
+            <button
+              type="button"
+              title="Blockquote"
+              aria-label="Blockquote"
+              onClick={() => insertFormatting('> ', '\n', 'Quote text')}
+              className={toolbarBtnClass}
+            >
+              <Quote size={15} className="text-zinc-600 dark:text-zinc-300 shrink-0" />
+              <span className="hidden xs:inline sm:inline">Quote</span>
+            </button>
+          </div>
+
+          {/* Write / Preview Mode Segmented Switch */}
+          <div
+            role="tablist"
+            aria-label="Editor mode"
+            className="inline-flex items-center gap-1 bg-zinc-200/75 dark:bg-zinc-900 p-1 rounded-xl border border-zinc-200/70 dark:border-zinc-700/70 shrink-0 ml-auto"
+          >
+            <button
+              type="button"
+              role="tab"
+              aria-selected={viewMode === 'write'}
+              onClick={() => setViewMode('write')}
+              className={`inline-flex items-center gap-1.5 px-3 min-h-[34px] sm:min-h-[30px] rounded-lg text-xs font-semibold transition-all cursor-pointer whitespace-nowrap focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500 ${
+                viewMode === 'write'
+                  ? 'bg-white dark:bg-zinc-800 text-zinc-900 dark:text-zinc-50 shadow-xs'
+                  : 'text-zinc-600 dark:text-zinc-400 hover:text-zinc-900 dark:hover:text-zinc-200'
+              }`}
+            >
+              <Pencil size={13} />
+              <span>Write</span>
+            </button>
+            <button
+              type="button"
+              role="tab"
+              aria-selected={viewMode === 'preview'}
+              onClick={() => setViewMode('preview')}
+              className={`inline-flex items-center gap-1.5 px-3 min-h-[34px] sm:min-h-[30px] rounded-lg text-xs font-semibold transition-all cursor-pointer whitespace-nowrap focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500 ${
+                viewMode === 'preview'
+                  ? 'bg-white dark:bg-zinc-800 text-zinc-900 dark:text-zinc-50 shadow-xs'
+                  : 'text-zinc-600 dark:text-zinc-400 hover:text-zinc-900 dark:hover:text-zinc-200'
+              }`}
+            >
+              <Eye size={13} />
+              <span>Preview</span>
+            </button>
           </div>
         </div>
 
-        {/* View mode toggle */}
-        <div className="flex items-center gap-1 bg-zinc-200/80 p-0.5 rounded-lg">
-          <button
-            type="button"
-            onClick={() => setViewMode('write')}
-            className={`px-2 py-1 rounded text-[11px] font-semibold transition-colors flex items-center gap-1 ${
-              viewMode === 'write' ? 'bg-white text-zinc-900 shadow-xs' : 'text-zinc-600 hover:text-zinc-900'
-            }`}
-          >
-            <Edit3 size={12} />
-            <span>Write</span>
-          </button>
-          <button
-            type="button"
-            onClick={() => setViewMode('preview')}
-            className={`px-2 py-1 rounded text-[11px] font-semibold transition-colors flex items-center gap-1 ${
-              viewMode === 'preview' ? 'bg-white text-zinc-900 shadow-xs' : 'text-zinc-600 hover:text-zinc-900'
-            }`}
-          >
-            <Eye size={12} />
-            <span>Preview</span>
-          </button>
+        {/* ROW 2: Inline Styles, Font Weight Selector, Link, Generate AI, Embed */}
+        <div className="pt-2 border-t border-zinc-200/60 dark:border-zinc-700/50 flex flex-wrap items-center gap-1.5">
+          {/* Inline Formatting Group */}
+          <div className="flex flex-wrap items-center gap-1">
+            <button
+              type="button"
+              title="Underline"
+              aria-label="Underline"
+              onClick={() => insertFormatting('<u>', '</u>', 'underlined')}
+              className={toolbarBtnClass}
+            >
+              <UnderlineIcon size={15} className="text-zinc-600 dark:text-zinc-300 shrink-0" />
+              <span className="hidden md:inline">Underline</span>
+            </button>
+
+            <button
+              type="button"
+              title="Bold"
+              aria-label="Bold"
+              onClick={() => insertFormatting('**', '**', 'bold text')}
+              className={toolbarBtnClass}
+            >
+              <BoldIcon size={15} className="text-zinc-700 dark:text-zinc-200 shrink-0" />
+              <span className="hidden md:inline font-bold">Bold</span>
+            </button>
+
+            <button
+              type="button"
+              title="Italic"
+              aria-label="Italic"
+              onClick={() => insertFormatting('*', '*', 'italic text')}
+              className={toolbarBtnClass}
+            >
+              <ItalicIcon size={15} className="text-zinc-600 dark:text-zinc-300 shrink-0" />
+              <span className="hidden md:inline italic">Italic</span>
+            </button>
+
+            {/* Font Weight Selector (defaults to SemiBold) */}
+            <div className="relative inline-flex items-center rounded-lg border border-zinc-200/90 dark:border-zinc-700 bg-white dark:bg-zinc-800/90 overflow-hidden shrink-0">
+              <button
+                type="button"
+                title={`Apply ${selectedWeight.label} weight`}
+                onClick={() =>
+                  insertFormatting(
+                    `<span class="${selectedWeight.id}">`,
+                    '</span>',
+                    `${selectedWeight.label.toLowerCase()} text`
+                  )
+                }
+                className="px-2.5 min-h-[36px] sm:min-h-[32px] text-xs font-semibold text-zinc-800 dark:text-zinc-100 hover:bg-zinc-100 dark:hover:bg-zinc-700/80 transition-colors cursor-pointer whitespace-nowrap focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500"
+              >
+                {selectedWeight.label}
+              </button>
+              <button
+                ref={weightBtnRef}
+                type="button"
+                aria-label="Choose font weight"
+                aria-haspopup="menu"
+                aria-expanded={showWeightMenu}
+                onClick={() => setShowWeightMenu((prev) => !prev)}
+                className="px-1.5 min-h-[36px] sm:min-h-[32px] border-l border-zinc-200/80 dark:border-zinc-700 text-zinc-500 dark:text-zinc-400 hover:bg-zinc-100 dark:hover:bg-zinc-700/80 hover:text-zinc-800 dark:hover:text-zinc-100 transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500"
+              >
+                <ChevronDown
+                  size={13}
+                  className={`transition-transform duration-150 ${showWeightMenu ? 'rotate-180' : ''}`}
+                />
+              </button>
+
+              {showWeightMenu && (
+                <div
+                  ref={weightMenuRef}
+                  role="menu"
+                  aria-label="Font weight options"
+                  className="absolute left-0 top-full mt-1.5 z-40 w-40 bg-white dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-700 rounded-xl shadow-xl p-1 text-xs"
+                >
+                  {FONT_WEIGHT_OPTIONS.map((opt) => {
+                    const active = selectedWeight.id === opt.id;
+                    return (
+                      <button
+                        key={opt.id}
+                        type="button"
+                        role="menuitemradio"
+                        aria-checked={active}
+                        onClick={() => {
+                          setSelectedWeight(opt);
+                          setShowWeightMenu(false);
+                          insertFormatting(
+                            `<span class="${opt.id}">`,
+                            '</span>',
+                            `${opt.label.toLowerCase()} text`
+                          );
+                        }}
+                        className={`w-full px-2.5 py-2 rounded-lg text-left flex items-center justify-between gap-2 transition-colors cursor-pointer ${
+                          active
+                            ? 'bg-blue-50 dark:bg-blue-950/50 text-blue-700 dark:text-blue-300 font-semibold'
+                            : 'text-zinc-700 dark:text-zinc-200 hover:bg-zinc-100 dark:hover:bg-zinc-800'
+                        }`}
+                      >
+                        <span className={opt.id}>{opt.label}</span>
+                        <span className="text-[10px] text-zinc-400 tabular-nums">{opt.weight}</span>
+                      </button>
+                    );
+                  })}
+                </div>
+              )}
+            </div>
+          </div>
+
+          <span className="hidden sm:inline-block h-4 w-px bg-zinc-200 dark:bg-zinc-700 mx-1" aria-hidden="true" />
+
+          {/* Action Accents Group: Link (Blue), Generate AI (Orange/Yellow), Embed (Purple) */}
+          <div className="flex flex-wrap items-center gap-1.5">
+            {/* Link Button (Blue Accent) */}
+            <button
+              type="button"
+              title="Insert Hyperlink"
+              onClick={handleOpenLinkModal}
+              className="inline-flex items-center gap-1.5 px-3 min-h-[38px] sm:min-h-[34px] rounded-xl text-xs font-semibold bg-blue-50/90 dark:bg-blue-950/40 hover:bg-blue-100/90 dark:hover:bg-blue-900/50 text-blue-700 dark:text-blue-300 border border-blue-200/80 dark:border-blue-800/60 transition-colors cursor-pointer whitespace-nowrap shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500"
+            >
+              <LinkIcon size={14} className="text-blue-600 dark:text-blue-400 shrink-0" />
+              <span>Link</span>
+            </button>
+
+            {/* Generate AI Button (Orange / Yellow Accent) */}
+            <button
+              type="button"
+              title="Generate content using AI"
+              onClick={() => {
+                setAiPromptInput('');
+                setAiError('');
+                setShowAIModal(true);
+              }}
+              className="inline-flex items-center gap-1.5 px-3 min-h-[38px] sm:min-h-[34px] rounded-xl text-xs font-bold bg-amber-50 dark:bg-amber-950/50 hover:bg-amber-100 dark:hover:bg-amber-900/60 text-amber-800 dark:text-amber-200 border border-amber-200/90 dark:border-amber-800/70 transition-colors cursor-pointer whitespace-nowrap shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-500"
+            >
+              <Sparkles size={14} className="text-amber-500 dark:text-amber-400 fill-amber-500 shrink-0" />
+              <span>Generate AI</span>
+            </button>
+
+            {/* Embed Button (Purple Accent) */}
+            <button
+              ref={embedBtnRef}
+              type="button"
+              title="Embed media, text block, or slideshow photos"
+              aria-haspopup="menu"
+              aria-expanded={showEmbedSidebar}
+              onClick={() => setShowEmbedSidebar((prev) => !prev)}
+              className={`inline-flex items-center gap-1.5 px-3 min-h-[38px] sm:min-h-[34px] rounded-xl text-xs font-semibold border transition-colors cursor-pointer whitespace-nowrap shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-purple-500 ${
+                showEmbedSidebar
+                  ? 'bg-purple-600 text-white border-purple-600 shadow-xs'
+                  : 'bg-purple-50/90 dark:bg-purple-950/40 hover:bg-purple-100/90 dark:hover:bg-purple-900/50 text-purple-700 dark:text-purple-300 border-purple-200/80 dark:border-purple-800/60'
+              }`}
+            >
+              <Video
+                size={14}
+                className={`shrink-0 ${showEmbedSidebar ? 'text-white' : 'text-purple-600 dark:text-purple-400'}`}
+              />
+              <span>Embed</span>
+              <ChevronDown
+                size={13}
+                className={`shrink-0 transition-transform duration-150 ${showEmbedSidebar ? 'rotate-180' : ''}`}
+              />
+            </button>
+          </div>
         </div>
       </div>
 
-      {/* Editor Content Area */}
+      {/* PORTAL: EMBED MEDIA SIDEBAR MENU */}
+      {showEmbedSidebar &&
+        embedMenuPos &&
+        typeof document !== 'undefined' &&
+        createPortal(
+          <div
+            ref={embedMenuRef}
+            role="menu"
+            aria-label="Embed media sidebar"
+            style={{
+              position: 'fixed',
+              top: embedMenuPos.top,
+              left: embedMenuPos.left,
+              transform: embedMenuPos.openUp ? 'translateY(-100%)' : undefined,
+              zIndex: 75
+            }}
+            className="w-[264px] max-w-[calc(100vw-24px)] bg-white dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-800 rounded-2xl shadow-2xl p-2 text-xs overflow-y-auto max-h-[80vh]"
+          >
+            {/* Category: SOCIAL & VIDEO */}
+            <div className="px-2.5 pt-1 pb-1.5 text-[10px] font-bold text-zinc-400 dark:text-zinc-500 uppercase tracking-wider">
+              SOCIAL &amp; VIDEO
+            </div>
+            <div className="space-y-0.5">
+              {SOCIAL_VIDEO_PLATFORMS.map((platform) => {
+                const isSelected = embedModalPlatform === platform.id;
+                return (
+                  <button
+                    key={platform.id}
+                    type="button"
+                    role="menuitem"
+                    onClick={() => {
+                      setEmbedModalPlatform(platform.id);
+                      setShowEmbedSidebar(false);
+                      setEmbedUrl('');
+                    }}
+                    className={`w-full text-left px-2.5 py-2 min-h-[38px] rounded-xl font-semibold transition-colors cursor-pointer flex items-center gap-2.5 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-purple-500 ${
+                      isSelected
+                        ? 'bg-purple-50 dark:bg-purple-950/40 text-purple-700 dark:text-purple-300'
+                        : 'text-zinc-700 dark:text-zinc-200 hover:bg-zinc-100/80 dark:hover:bg-zinc-800'
+                    }`}
+                  >
+                    <span
+                      className={`w-6 h-6 rounded-lg flex items-center justify-center shrink-0 ${platform.iconBg}`}
+                    >
+                      {platform.icon}
+                    </span>
+                    <span className="truncate">{platform.label}</span>
+                  </button>
+                );
+              })}
+            </div>
+
+            <div className="my-2 border-t border-zinc-100 dark:border-zinc-800" role="separator" />
+
+            {/* Category: TEXT & CONTENT */}
+            <div className="px-2.5 pt-0.5 pb-1.5 text-[10px] font-bold text-zinc-400 dark:text-zinc-500 uppercase tracking-wider">
+              TEXT &amp; CONTENT
+            </div>
+            <button
+              type="button"
+              role="menuitem"
+              onClick={() => {
+                setEmbedModalPlatform('Text');
+                setShowEmbedSidebar(false);
+                setEmbedTextContent('');
+                setPreviewCopied(false);
+              }}
+              className="w-full text-left px-2.5 py-2 min-h-[40px] rounded-xl font-semibold text-zinc-700 dark:text-zinc-200 hover:bg-zinc-100/80 dark:hover:bg-zinc-800 transition-colors cursor-pointer flex items-center justify-between gap-2 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500"
+            >
+              <span className="flex items-center gap-2.5 min-w-0">
+                <span className="w-6 h-6 rounded-lg bg-blue-50 dark:bg-blue-950/50 flex items-center justify-center shrink-0">
+                  <FileText size={14} className="text-blue-600 dark:text-blue-400" />
+                </span>
+                <span className="font-bold text-zinc-900 dark:text-zinc-100">Text</span>
+              </span>
+              <span className="px-2 py-0.5 rounded-md text-[10px] font-semibold bg-blue-50 dark:bg-blue-950/60 text-blue-600 dark:text-blue-300 border border-blue-200/70 dark:border-blue-800/60 shrink-0">
+                Block
+              </span>
+            </button>
+
+            <div className="my-2 border-t border-zinc-100 dark:border-zinc-800" role="separator" />
+
+            {/* Category: PHOTOS */}
+            <div className="px-2.5 pt-0.5 pb-1.5 text-[10px] font-bold text-zinc-400 dark:text-zinc-500 uppercase tracking-wider">
+              PHOTOS
+            </div>
+            <button
+              type="button"
+              role="menuitem"
+              onClick={() => {
+                setEmbedModalPlatform('Slideshow Photos');
+                setShowEmbedSidebar(false);
+              }}
+              className="w-full text-left px-2.5 py-2.5 rounded-xl bg-orange-50/90 dark:bg-orange-950/40 hover:bg-orange-100/90 dark:hover:bg-orange-900/50 border border-orange-200/70 dark:border-orange-800/50 text-orange-700 dark:text-orange-300 transition-colors cursor-pointer flex items-center gap-2.5 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-orange-500"
+            >
+              <span className="w-7 h-7 rounded-lg bg-orange-100 dark:bg-orange-900/60 flex items-center justify-center shrink-0">
+                <Film size={15} className="text-orange-600 dark:text-orange-400" />
+              </span>
+              <span className="min-w-0">
+                <span className="block font-bold text-xs text-orange-700 dark:text-orange-200">
+                  Slideshow Photos
+                </span>
+                <span className="block text-[10px] text-orange-600/80 dark:text-orange-300/75 font-medium mt-0.5">
+                  Other Photos field only
+                </span>
+              </span>
+            </button>
+          </div>,
+          document.body
+        )}
+
+      {/* EDITOR WRITING AREA / PREVIEW AREA */}
       {viewMode === 'write' ? (
         <textarea
           ref={textareaRef}
           value={value}
           onChange={(e) => onChange(e.target.value)}
-          placeholder={placeholder || 'Write your document content here... Use the toolbar above for headings, text, links, and embeds.'}
-          rows={7}
-          className="w-full p-3.5 text-xs sm:text-sm font-mono text-zinc-800 focus:outline-none resize-y min-h-[140px] leading-relaxed"
+          placeholder={
+            placeholder ||
+            'Compose your video content... Use headings, lists, links, or media embeds.'
+          }
+          rows={9}
+          aria-label="Document content editor"
+          className="w-full p-4 sm:p-5 text-xs sm:text-sm bg-white dark:bg-zinc-900 text-zinc-800 dark:text-zinc-100 placeholder:text-zinc-400 dark:placeholder:text-zinc-500 focus:outline-none resize-y min-h-[220px] sm:min-h-[250px] leading-relaxed"
         />
       ) : (
-        <div className="p-4 min-h-[140px] text-xs sm:text-sm leading-relaxed text-zinc-800 overflow-y-auto max-h-[300px] bg-zinc-50/40">
+        <div className="p-4 sm:p-5 min-h-[220px] sm:min-h-[250px] text-xs sm:text-sm leading-relaxed text-zinc-800 dark:text-zinc-200 overflow-y-auto max-h-[560px] bg-zinc-50/40 dark:bg-zinc-900/60">
           {value.trim() ? (
             <div className="space-y-3">
-              {value.split(/(\[embed:slideshow-photos(?:\s+id="[^"]*")?(?:\s+title="[^"]*")?\]|\[embed:slideshow-photos:[^\]]+\]|\[slideshow-photos\])/gi).map((part, pIdx) => {
+              {previewChunks.map((part, pIdx) => {
                 const isSlideshow =
                   part.startsWith('[embed:slideshow-photos') ||
                   part.startsWith('[slideshow-photos]');
 
                 if (isSlideshow) {
-                  // Extract album id and title if present
-                  const idMatch = part.match(/id="([^"]+)"/) || part.match(/\[embed:slideshow-photos:([^\]]+)\]/);
+                  const idMatch =
+                    part.match(/id="([^"]+)"/) || part.match(/\[embed:slideshow-photos:([^\]]+)\]/);
                   const titleMatch = part.match(/title="([^"]+)"/);
                   const albumId = idMatch ? idMatch[1] : null;
                   const albumTitle = titleMatch ? titleMatch[1] : null;
 
                   const targetAlbum = albumId ? firestoreAlbums.find((a) => a.id === albumId) : null;
-                  const displayTitle = albumTitle || targetAlbum?.title || (albumId ? 'Firestore Photo Album' : 'Current Document Photos');
+                  const displayTitle =
+                    albumTitle ||
+                    targetAlbum?.title ||
+                    (albumId ? 'Firestore Photo Album' : 'Current Document Photos');
 
                   return (
                     <EmbeddedFirestoreAlbumSlideshow
@@ -719,601 +1099,483 @@ export default function DocumentEditor({
                     key={pIdx}
                     className="prose prose-sm max-w-none space-y-2 whitespace-pre-wrap [&_img]:no-underline [&_img]:border-none [&_a:has(img)]:no-underline [&_u:has(img)]:no-underline"
                     dangerouslySetInnerHTML={{
-                      __html: part
-                        // Unwrap any <u> tags wrapping images so images never receive an underline
-                        .replace(/<u>\s*(!\[(?:.*?)\]\((?:.*?)\))\s*<\/u>/gim, '$1')
-                        .replace(/<u>\s*(<img[^>]*>)\s*<\/u>/gim, '$1')
-                        .replace(/^# (.*$)/gim, '<h1 class="text-xl font-bold text-zinc-900 mt-2 mb-1">$1</h1>')
-                        .replace(/^## (.*$)/gim, '<h2 class="text-lg font-bold text-zinc-900 mt-2 mb-1">$1</h2>')
-                        .replace(/^### (.*$)/gim, '<h3 class="text-base font-bold text-zinc-900 mt-1.5 mb-1">$1</h3>')
-                        .replace(/^\> (.*$)/gim, '<blockquote class="border-l-4 border-zinc-400 pl-3 italic text-zinc-600 my-1">$1</blockquote>')
-                        .replace(/\*\*(.*?)\*\*/gim, '<strong class="font-bold text-zinc-900">$1</strong>')
-                        .replace(/\*(.*?)\*/gim, '<em class="italic">$1</em>')
-                        .replace(/!\[(.*?)\]\((.*?)\)/gim, '<div class="my-3 rounded-xl overflow-hidden border border-zinc-200 bg-zinc-100 not-prose no-underline"><img src="$2" alt="$1" class="w-full h-auto max-h-[400px] object-contain mx-auto block no-underline border-none" style="text-decoration: none;" /></div>')
-                        .replace(/(^|[^!])\[([^\]]+)\]\(([^)]+)\)/gim, '$1<a href="$3" target="_blank" rel="noopener noreferrer" class="text-blue-600 underline font-medium">$2</a>')
+                      __html: formatMarkdownPreviewHtml(part)
                     }}
                   />
                 );
               })}
             </div>
           ) : (
-            <p className="text-zinc-400 italic">Document is empty. Switch to "Write" to add content.</p>
+            <div className="h-[180px] flex flex-col items-center justify-center text-center text-zinc-400 dark:text-zinc-500 gap-1.5">
+              <Eye size={20} className="opacity-60" />
+              <p className="text-xs sm:text-sm italic">
+                Document is empty. Switch to &ldquo;Write&rdquo; to add content.
+              </p>
+            </div>
           )}
         </div>
       )}
 
-      {/* Link Modal Popup: Title with Text Value + Link -> Save */}
-      {showLinkModal && (
-        <div className="fixed inset-0 z-50 bg-zinc-950/40 backdrop-blur-xs flex items-center justify-center p-3">
-          <div className="w-full max-w-sm bg-white rounded-2xl p-5 shadow-2xl border border-zinc-200">
-            <div className="flex items-center justify-between mb-3">
-              <h4 className="text-sm font-bold text-zinc-900">Insert Link</h4>
-              <button
-                type="button"
-                onClick={() => setShowLinkModal(false)}
-                className="p-1 rounded text-zinc-400 hover:text-zinc-700 cursor-pointer"
-              >
-                <X size={16} />
-              </button>
-            </div>
-            <div className="space-y-3">
-              <div>
-                <label className="block text-xs font-semibold text-zinc-600 mb-1">
-                  Title with Text Value
-                </label>
-                <input
-                  type="text"
-                  value={linkTitle}
-                  onChange={(e) => setLinkTitle(e.target.value)}
-                  placeholder="e.g. Read full announcement"
-                  className="w-full px-3 py-2 text-xs border border-zinc-300 rounded-lg focus:outline-none focus:border-zinc-900"
-                />
-              </div>
-              <div>
-                <label className="block text-xs font-semibold text-zinc-600 mb-1">
-                  Link (URL)
-                </label>
-                <input
-                  type="url"
-                  value={linkUrl}
-                  onChange={(e) => setLinkUrl(e.target.value)}
-                  placeholder="https://..."
-                  className="w-full px-3 py-2 text-xs border border-zinc-300 rounded-lg focus:outline-none focus:border-zinc-900"
-                />
-              </div>
-              <div className="flex items-center justify-end gap-2 pt-2">
+      {/* EMBED SLIDESHOW PHOTOS MODAL */}
+      <EmbedSlideshowModal
+        isOpen={embedModalPlatform === 'Slideshow Photos'}
+        onClose={() => setEmbedModalPlatform(null)}
+        albums={firestoreAlbums}
+        loading={loadingFirestoreAlbums}
+        error={albumLoadError}
+        onRetry={refreshFirestoreAlbums}
+        currentOtherPhotos={currentOtherPhotos}
+        onInsert={handleInsertMultipleSlideshows}
+      />
+
+      {/* LINK MODAL POPUP */}
+      {showLinkModal &&
+        typeof document !== 'undefined' &&
+        createPortal(
+          <div
+            className="fixed inset-0 z-[80] bg-zinc-950/55 backdrop-blur-xs flex items-center justify-center p-3 sm:p-4"
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="insert-link-modal-title"
+          >
+            <div className="w-full max-w-sm bg-white dark:bg-zinc-900 rounded-2xl p-5 shadow-2xl border border-zinc-200 dark:border-zinc-800">
+              <div className="flex items-center justify-between mb-3 pb-2.5 border-b border-zinc-100 dark:border-zinc-800">
+                <div className="flex items-center gap-2">
+                  <div className="w-8 h-8 rounded-xl bg-blue-50 dark:bg-blue-950/50 text-blue-600 dark:text-blue-400 flex items-center justify-center">
+                    <LinkIcon size={16} />
+                  </div>
+                  <h4 id="insert-link-modal-title" className="text-sm font-bold text-zinc-900 dark:text-zinc-100">
+                    Insert Link
+                  </h4>
+                </div>
                 <button
                   type="button"
                   onClick={() => setShowLinkModal(false)}
-                  className="px-3 py-2 text-xs font-semibold text-zinc-600 hover:bg-zinc-100 rounded-lg cursor-pointer"
+                  aria-label="Close link modal"
+                  className="p-1.5 rounded-lg text-zinc-400 hover:text-zinc-700 dark:hover:text-zinc-200 hover:bg-zinc-100 dark:hover:bg-zinc-800 cursor-pointer"
                 >
-                  Cancel
-                </button>
-                <button
-                  type="button"
-                  onClick={handleSaveLink}
-                  disabled={!linkUrl.trim()}
-                  className="px-4 py-2 text-xs font-bold text-white bg-zinc-900 hover:bg-zinc-800 disabled:opacity-50 rounded-lg flex items-center gap-1.5 cursor-pointer"
-                >
-                  <Check size={14} />
-                  <span>Save</span>
+                  <X size={16} />
                 </button>
               </div>
-            </div>
-          </div>
-        </div>
-      )}
-
-      {/* Embed Modal Popup: YouTube, Facebook, Instagram, Threads, Dailymotion, or Slideshow Photos */}
-      {embedModalPlatform && (
-        <div className="fixed inset-0 z-50 bg-zinc-950/50 backdrop-blur-xs flex items-center justify-center p-3 sm:p-5">
-          <div className={`w-full ${embedModalPlatform === 'Slideshow Photos' || embedModalPlatform === 'Text' ? 'max-w-xl' : 'max-w-sm'} bg-white rounded-2xl sm:rounded-3xl p-5 sm:p-6 shadow-2xl border border-zinc-200 max-h-[90vh] flex flex-col`}>
-            <div className="flex items-center justify-between pb-3 border-b border-zinc-100 mb-3 shrink-0">
-              <div className="flex items-center gap-2">
-                {embedModalPlatform === 'Slideshow Photos' ? (
-                  <div className="w-8 h-8 rounded-xl bg-amber-100 text-amber-800 flex items-center justify-center">
-                    <Film size={18} />
-                  </div>
-                ) : embedModalPlatform === 'Text' ? (
-                  <div className="w-8 h-8 rounded-xl bg-blue-100 text-blue-700 flex items-center justify-center">
-                    <FileText size={18} />
-                  </div>
-                ) : (
-                  <div className="w-8 h-8 rounded-xl bg-purple-100 text-purple-800 flex items-center justify-center">
-                    <Video size={18} />
-                  </div>
-                )}
+              <div className="space-y-3">
                 <div>
-                  <h4 className="text-sm font-bold text-zinc-900">
-                    {embedModalPlatform === 'Slideshow Photos' ? 'Embed Slideshow Photos' : embedModalPlatform === 'Text' ? 'Embed Text' : `Embed ${embedModalPlatform}`}
-                  </h4>
-                  {embedModalPlatform === 'Text' && (
-                    <p className="text-[11px] text-zinc-500 font-medium">
-                      Insert styled callout boxes, quotes, key highlights, or formatted text cards
-                    </p>
-                  )}
-                  {embedModalPlatform === 'Slideshow Photos' && (
-                    <p className="text-[11px] text-zinc-500 font-medium">
-                      Select photo albums from Firestore or current document
-                    </p>
-                  )}
+                  <label className="block text-xs font-semibold text-zinc-600 dark:text-zinc-300 mb-1">
+                    Title with Text Value
+                  </label>
+                  <input
+                    type="text"
+                    value={linkTitle}
+                    onChange={(e) => setLinkTitle(e.target.value)}
+                    placeholder="e.g. Read full announcement"
+                    className="w-full px-3 py-2 min-h-[40px] text-xs bg-white dark:bg-zinc-800 text-zinc-900 dark:text-zinc-100 border border-zinc-300 dark:border-zinc-700 rounded-xl focus:outline-none focus:border-blue-500 focus:ring-2 focus:ring-blue-500/15"
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-semibold text-zinc-600 dark:text-zinc-300 mb-1">
+                    Link (URL)
+                  </label>
+                  <input
+                    type="url"
+                    value={linkUrl}
+                    onChange={(e) => setLinkUrl(e.target.value)}
+                    placeholder="https://..."
+                    className="w-full px-3 py-2 min-h-[40px] text-xs bg-white dark:bg-zinc-800 text-zinc-900 dark:text-zinc-100 border border-zinc-300 dark:border-zinc-700 rounded-xl focus:outline-none focus:border-blue-500 focus:ring-2 focus:ring-blue-500/15"
+                  />
+                </div>
+                <div className="flex items-center justify-end gap-2 pt-2">
+                  <button
+                    type="button"
+                    onClick={() => setShowLinkModal(false)}
+                    className="px-3.5 py-2 min-h-[38px] text-xs font-semibold text-zinc-600 dark:text-zinc-300 hover:bg-zinc-100 dark:hover:bg-zinc-800 rounded-xl cursor-pointer"
+                  >
+                    Cancel
+                  </button>
+                  <button
+                    type="button"
+                    onClick={handleSaveLink}
+                    disabled={!linkUrl.trim()}
+                    className="px-4 py-2 min-h-[38px] text-xs font-bold text-white bg-blue-600 hover:bg-blue-700 disabled:opacity-50 rounded-xl flex items-center gap-1.5 cursor-pointer"
+                  >
+                    <Check size={14} />
+                    <span>Save</span>
+                  </button>
                 </div>
               </div>
-              <button
-                type="button"
-                onClick={() => setEmbedModalPlatform(null)}
-                className="p-1.5 rounded-lg text-zinc-400 hover:text-zinc-700 hover:bg-zinc-100 cursor-pointer"
-              >
-                <X size={18} />
-              </button>
             </div>
+          </div>,
+          document.body
+        )}
 
-            {embedModalPlatform === 'Slideshow Photos' ? (
-              <div className="space-y-3.5 flex-1 overflow-y-auto pr-1">
-                <div className="space-y-3">
-                  {/* Search bar */}
-                  {firestoreAlbums.length > 3 && (
-                    <div className="relative">
-                      <Search size={14} className="absolute left-3 top-1/2 -translate-y-1/2 text-zinc-400" />
-                      <input
-                        type="text"
-                        value={albumSearchQuery}
-                        onChange={(e) => setAlbumSearchQuery(e.target.value)}
-                        placeholder="Search photo albums from Firestore..."
-                        className="w-full pl-9 pr-3 py-2 text-xs bg-zinc-50 border border-zinc-200 rounded-xl focus:outline-none focus:border-zinc-900 focus:bg-white"
-                      />
-                    </div>
-                  )}
-
-                  {loadingFirestoreAlbums ? (
-                    <div className="py-10 flex flex-col items-center justify-center text-zinc-500 gap-2">
-                      <Loader2 size={24} className="animate-spin text-zinc-800" />
-                      <span className="text-xs font-semibold">Loading your photos from Firestore...</span>
-                    </div>
-                  ) : filteredAlbums.length === 0 ? (
-                    <div className="p-5 rounded-2xl bg-zinc-50 border border-zinc-200 text-center space-y-2">
-                      <Images size={28} className="mx-auto text-zinc-400" />
-                      <h5 className="text-xs font-bold text-zinc-800">
-                        {firestoreAlbums.length === 0
-                          ? 'No Photo Albums Found in Firestore'
-                          : 'No matching photo albums found'}
-                      </h5>
-                      <p className="text-[11px] text-zinc-500 max-w-sm mx-auto">
-                        {firestoreAlbums.length === 0
-                          ? 'Create a Photo item in the Photos subtab to embed photo albums into your document.'
-                          : 'Try adjusting your search terms.'}
-                      </p>
+      {/* EMBED MODAL POPUP: YouTube, Facebook, Instagram, Threads, Dailymotion, Image, or Text */}
+      {embedModalPlatform &&
+        embedModalPlatform !== 'Slideshow Photos' &&
+        typeof document !== 'undefined' &&
+        createPortal(
+          <div
+            className="fixed inset-0 z-[80] bg-zinc-950/55 backdrop-blur-xs flex items-center justify-center p-3 sm:p-5"
+            role="dialog"
+            aria-modal="true"
+          >
+            <div
+              className={`w-full ${
+                embedModalPlatform === 'Text' ? 'max-w-xl' : 'max-w-sm'
+              } bg-white dark:bg-zinc-900 rounded-2xl sm:rounded-[20px] p-5 sm:p-6 shadow-2xl border border-zinc-200 dark:border-zinc-800 max-h-[90vh] flex flex-col`}
+            >
+              <div className="flex items-center justify-between pb-3 border-b border-zinc-100 dark:border-zinc-800 mb-3 shrink-0">
+                <div className="flex items-center gap-2.5">
+                  {embedModalPlatform === 'Text' ? (
+                    <div className="w-9 h-9 rounded-xl bg-blue-50 dark:bg-blue-950/50 text-blue-600 dark:text-blue-400 flex items-center justify-center">
+                      <FileText size={18} />
                     </div>
                   ) : (
-                    <div className="space-y-2.5 max-h-[300px] overflow-y-auto pr-1">
-                      {filteredAlbums.map((album) => {
-                        const isSelected = selectedAlbumId === album.id;
-                        const otherList = Array.isArray(album.otherPhoto) ? album.otherPhoto : [];
-                        const photoCount = otherList.length;
-
-                        return (
-                          <div
-                            key={album.id}
-                            onClick={() => setSelectedAlbumId(album.id)}
-                            className={`p-3.5 rounded-2xl border-2 transition-all cursor-pointer flex flex-col gap-2.5 ${
-                              isSelected
-                                ? 'border-zinc-900 bg-zinc-900/5 shadow-xs'
-                                : 'border-zinc-200 hover:border-zinc-300 bg-white'
-                            }`}
-                          >
-                            <div className="flex items-start justify-between gap-3">
-                              <div className="flex items-center gap-3 min-w-0 flex-1">
-                                <div className="w-12 h-12 rounded-xl bg-zinc-100 border border-zinc-200 overflow-hidden shrink-0 flex items-center justify-center">
-                                  {album.coverPhoto ? (
-                                    <img
-                                      src={album.coverPhoto}
-                                      alt={album.title || 'Cover'}
-                                      className="w-full h-full object-cover"
-                                    />
-                                  ) : (
-                                    <Images size={20} className="text-zinc-400" />
-                                  )}
-                                </div>
-                                <div className="min-w-0 flex-1">
-                                  <div className="flex items-center gap-2 flex-wrap mb-0.5">
-                                    <h5 className="text-xs font-bold text-zinc-900 truncate">
-                                      {album.title || 'Untitled Photo Album'}
-                                    </h5>
-                                    {album.section && (
-                                      <span className="px-1.5 py-0.5 rounded text-[9px] font-bold bg-zinc-100 text-zinc-600">
-                                        {album.section}
-                                      </span>
-                                    )}
-                                  </div>
-                                  <p className="text-[11px] text-zinc-500 line-clamp-1">
-                                    {album.description || 'No description provided'}
-                                  </p>
-                                </div>
-                              </div>
-
-                              <div className="flex items-center gap-2 shrink-0">
-                                <span className="px-2.5 py-1 rounded-full text-[10px] font-extrabold bg-amber-100 text-amber-900 border border-amber-200">
-                                  {photoCount} {photoCount === 1 ? 'Photo' : 'Photos'}
-                                </span>
-                                <div
-                                  className={`w-5 h-5 rounded-full border flex items-center justify-center transition-colors ${
-                                    isSelected
-                                      ? 'bg-zinc-900 border-zinc-900 text-white'
-                                      : 'border-zinc-300 bg-white'
-                                  }`}
-                                >
-                                  {isSelected && <Check size={12} strokeWidth={3} />}
-                                </div>
-                              </div>
-                            </div>
-
-                            {/* Mini preview strip of album other photos */}
-                            {photoCount > 0 && (
-                              <div className="flex items-center gap-1.5 pt-1 overflow-x-hidden">
-                                {otherList.slice(0, 4).map((p: any, idx: number) => {
-                                  const src = typeof p === 'object' && p !== null ? p.photo : p;
-                                  return (
-                                    <div
-                                      key={idx}
-                                      className="w-10 h-8 rounded-lg overflow-hidden border border-zinc-200 bg-zinc-100 shrink-0"
-                                    >
-                                      <img src={src} alt="thumbnail" className="w-full h-full object-cover" />
-                                    </div>
-                                  );
-                                })}
-                                {photoCount > 4 && (
-                                  <span className="text-[10px] font-bold text-zinc-400 pl-1">
-                                    +{photoCount - 4} more
-                                  </span>
-                                )}
-                              </div>
-                            )}
-                          </div>
-                        );
-                      })}
+                    <div className="w-9 h-9 rounded-xl bg-purple-50 dark:bg-purple-950/50 text-purple-600 dark:text-purple-400 flex items-center justify-center">
+                      <Video size={18} />
                     </div>
                   )}
+                  <div>
+                    <h4 className="text-sm font-bold text-zinc-900 dark:text-zinc-100">
+                      {embedModalPlatform === 'Text' ? 'Embed Text' : `Embed ${embedModalPlatform}`}
+                    </h4>
+                    {embedModalPlatform === 'Text' && (
+                      <p className="text-[11px] text-zinc-500 dark:text-zinc-400 font-medium">
+                        Insert styled callout boxes, quotes, key highlights, or formatted text cards
+                      </p>
+                    )}
+                  </div>
                 </div>
+                <button
+                  type="button"
+                  onClick={() => setEmbedModalPlatform(null)}
+                  aria-label="Close embed modal"
+                  className="p-1.5 rounded-xl text-zinc-400 hover:text-zinc-700 dark:hover:text-zinc-200 hover:bg-zinc-100 dark:hover:bg-zinc-800 cursor-pointer"
+                >
+                  <X size={18} />
+                </button>
+              </div>
 
-                {/* Footer Buttons */}
-                <div className="flex items-center justify-between pt-3 border-t border-zinc-100 shrink-0">
-                  <span className="text-[11px] text-zinc-500 font-medium">
-                    {selectedAlbum
-                      ? `Selected: "${selectedAlbum.title || 'Album'}"`
-                      : 'Select a photo album to embed'}
-                  </span>
-                  <div className="flex items-center gap-2">
+              {embedModalPlatform === 'Image' ? (
+                <div className="space-y-4">
+                  <div className="space-y-3">
+                    <label className="block text-xs font-bold text-zinc-700 dark:text-zinc-300 uppercase tracking-wider">
+                      Upload Image or Paste URL
+                    </label>
+
+                    <label
+                      className={`flex flex-col items-center justify-center border-2 border-dashed rounded-2xl p-6 transition-all cursor-pointer group ${
+                        embedUrl.startsWith('data:image/')
+                          ? 'border-emerald-500 bg-emerald-50 dark:bg-emerald-950/30'
+                          : 'border-zinc-300 dark:border-zinc-700 hover:border-zinc-500 bg-zinc-50 dark:bg-zinc-800/50 hover:bg-zinc-100 dark:hover:bg-zinc-800'
+                      }`}
+                    >
+                      <input
+                        type="file"
+                        accept="image/*"
+                        className="hidden"
+                        onChange={async (e) => {
+                          const file = e.target.files?.[0];
+                          if (!file) return;
+                          try {
+                            setImageUploadLoading(true);
+                            const dataUrl = await readFileAsOptimizedDataUrl(file);
+                            setEmbedUrl(dataUrl);
+                          } catch (err: any) {
+                            setAiError(err.message || 'Failed to process image');
+                          } finally {
+                            setImageUploadLoading(false);
+                          }
+                        }}
+                      />
+                      {imageUploadLoading ? (
+                        <Loader2 size={32} className="animate-spin text-zinc-400 mb-2" />
+                      ) : embedUrl.startsWith('data:image/') ? (
+                        <div className="relative w-full aspect-video max-h-[120px] rounded-lg overflow-hidden border border-emerald-200 dark:border-emerald-800 mb-2">
+                          <img src={embedUrl} alt="Upload preview" className="w-full h-full object-cover" />
+                          <div className="absolute inset-0 bg-emerald-500/10 flex items-center justify-center">
+                            <Check size={24} className="text-emerald-600 bg-white rounded-full p-1 shadow-sm" />
+                          </div>
+                        </div>
+                      ) : (
+                        <div className="w-12 h-12 rounded-xl bg-white dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-700 flex items-center justify-center text-zinc-400 group-hover:text-zinc-900 dark:group-hover:text-white mb-2 transition-colors">
+                          <UploadCloud size={24} />
+                        </div>
+                      )}
+                      <p className="text-xs font-bold text-zinc-800 dark:text-zinc-100">
+                        {embedUrl.startsWith('data:image/') ? 'Image Ready' : 'Choose an image to upload'}
+                      </p>
+                      <p className="text-[10px] text-zinc-500 dark:text-zinc-400 mt-1">
+                        PNG, JPG or WebP (max 1MB)
+                      </p>
+                    </label>
+
+                    <div className="flex items-center gap-3">
+                      <div className="h-px bg-zinc-200 dark:bg-zinc-700 flex-1" />
+                      <span className="text-[10px] font-bold text-zinc-400 uppercase">OR</span>
+                      <div className="h-px bg-zinc-200 dark:bg-zinc-700 flex-1" />
+                    </div>
+
+                    <div>
+                      <label className="block text-[11px] font-bold text-zinc-500 dark:text-zinc-400 mb-1.5 uppercase">
+                        Image URL
+                      </label>
+                      <div className="relative">
+                        <ImageIcon size={14} className="absolute left-3 top-1/2 -translate-y-1/2 text-zinc-400" />
+                        <input
+                          type="url"
+                          value={embedUrl.startsWith('data:image/') ? '' : embedUrl}
+                          onChange={(e) => setEmbedUrl(e.target.value)}
+                          placeholder="https://example.com/photo.jpg"
+                          className="w-full pl-9 pr-3 py-2 min-h-[40px] text-xs bg-white dark:bg-zinc-800 text-zinc-900 dark:text-zinc-100 border border-zinc-300 dark:border-zinc-700 rounded-xl focus:outline-none focus:border-blue-500"
+                        />
+                      </div>
+                    </div>
+                  </div>
+
+                  <div className="flex items-center justify-end gap-2.5 pt-2">
                     <button
                       type="button"
-                      onClick={() => setEmbedModalPlatform(null)}
-                      className="px-3.5 py-2 text-xs font-semibold text-zinc-600 hover:bg-zinc-100 rounded-xl cursor-pointer"
+                      onClick={() => {
+                        setEmbedModalPlatform(null);
+                        setEmbedUrl('');
+                      }}
+                      className="px-4 py-2 min-h-[38px] text-xs font-semibold text-zinc-600 dark:text-zinc-300 hover:bg-zinc-100 dark:hover:bg-zinc-800 rounded-xl cursor-pointer"
                     >
                       Cancel
                     </button>
                     <button
                       type="button"
                       onClick={handleSaveEmbed}
-                      disabled={!selectedAlbum}
-                      className="px-4 py-2 text-xs font-bold text-zinc-950 bg-amber-400 hover:bg-amber-300 disabled:opacity-40 rounded-xl flex items-center gap-1.5 shadow-xs cursor-pointer transition-all"
+                      disabled={!embedUrl.trim() || imageUploadLoading}
+                      className="px-5 py-2 min-h-[38px] text-xs font-bold text-white bg-zinc-900 dark:bg-indigo-600 hover:bg-zinc-800 dark:hover:bg-indigo-500 disabled:opacity-50 rounded-xl flex items-center gap-1.5 cursor-pointer shadow-sm transition-all"
                     >
-                      <Check size={14} strokeWidth={2.5} />
-                      <span>Insert Slideshow Embed</span>
+                      <Check size={14} />
+                      <span>Insert Image</span>
                     </button>
                   </div>
                 </div>
-              </div>
-            ) : embedModalPlatform === 'Image' ? (
-              <div className="space-y-4">
-                <div className="space-y-3">
-                  <label className="block text-xs font-bold text-zinc-700 uppercase tracking-wider">
-                    Upload Image or Paste URL
-                  </label>
-                  
-                  {/* Upload Area */}
-                  <label className={`flex flex-col items-center justify-center border-2 border-dashed rounded-2xl p-6 transition-all cursor-pointer group ${
-                    embedUrl.startsWith('data:image/') 
-                      ? 'border-emerald-500 bg-emerald-50' 
-                      : 'border-zinc-300 hover:border-zinc-500 bg-zinc-50 hover:bg-zinc-100'
-                  }`}>
-                    <input
-                      type="file"
-                      accept="image/*"
-                      className="hidden"
-                      onChange={async (e) => {
-                        const file = e.target.files?.[0];
-                        if (!file) return;
-                        try {
-                          setImageUploadLoading(true);
-                          const dataUrl = await readFileAsOptimizedDataUrl(file);
-                          setEmbedUrl(dataUrl);
-                        } catch (err: any) {
-                          setAiError(err.message || 'Failed to process image');
-                        } finally {
-                          setImageUploadLoading(false);
-                        }
-                      }}
+              ) : embedModalPlatform === 'Text' ? (
+                <div className="space-y-4 flex-1 overflow-y-auto pr-1">
+                  <div>
+                    <label className="block text-xs font-bold text-zinc-700 dark:text-zinc-300 mb-1">
+                      Text Content <span className="text-rose-500">*</span>
+                    </label>
+                    <textarea
+                      rows={4}
+                      value={embedTextContent}
+                      onChange={(e) => setEmbedTextContent(e.target.value)}
+                      placeholder="Type or paste the text content you want to embed in your document..."
+                      className="w-full px-3 py-2.5 text-xs sm:text-sm bg-white dark:bg-zinc-800 text-zinc-900 dark:text-zinc-100 border border-zinc-300 dark:border-zinc-700 rounded-xl focus:outline-none focus:border-blue-500 focus:ring-2 focus:ring-blue-500/15 resize-none font-medium leading-relaxed"
+                      autoFocus
                     />
-                    {imageUploadLoading ? (
-                      <Loader2 size={32} className="animate-spin text-zinc-400 mb-2" />
-                    ) : embedUrl.startsWith('data:image/') ? (
-                      <div className="relative w-full aspect-video max-h-[120px] rounded-lg overflow-hidden border border-emerald-200 mb-2">
-                        <img src={embedUrl} alt="Upload preview" className="w-full h-full object-cover" />
-                        <div className="absolute inset-0 bg-emerald-500/10 flex items-center justify-center">
-                          <Check size={24} className="text-emerald-600 bg-white rounded-full p-1 shadow-sm" />
+                  </div>
+
+                  {embedTextContent.trim() && (
+                    <div>
+                      <div className="flex items-center justify-between mb-1.5">
+                        <label className="text-[11px] font-bold uppercase tracking-wider text-zinc-500 dark:text-zinc-400">
+                          Live Preview
+                        </label>
+                        <button
+                          type="button"
+                          onClick={handleCopyPreviewText}
+                          title="Copy preview text"
+                          className="inline-flex items-center gap-1.5 px-2.5 py-1 text-xs font-semibold rounded-lg border border-zinc-200 dark:border-zinc-700 bg-white dark:bg-zinc-800 hover:bg-zinc-100 dark:hover:bg-zinc-700 text-zinc-700 dark:text-zinc-200 transition-colors cursor-pointer shadow-2xs"
+                        >
+                          {previewCopied ? (
+                            <>
+                              <Check size={13} className="text-emerald-600 dark:text-emerald-400" />
+                              <span className="text-emerald-700 dark:text-emerald-300 font-bold">Copied!</span>
+                            </>
+                          ) : (
+                            <>
+                              <Copy size={13} className="text-zinc-500 dark:text-zinc-400" />
+                              <span>Copy</span>
+                            </>
+                          )}
+                        </button>
+                      </div>
+                      <div className="p-3 bg-zinc-50/70 dark:bg-zinc-800/50 border border-zinc-200 dark:border-zinc-700 rounded-xl">
+                        <div className="p-3.5 rounded-xl bg-white dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-700 shadow-2xs">
+                          <p className="text-xs sm:text-sm text-zinc-800 dark:text-zinc-200 whitespace-pre-wrap leading-relaxed font-medium">
+                            {embedTextContent}
+                          </p>
                         </div>
                       </div>
-                    ) : (
-                      <div className="w-12 h-12 rounded-xl bg-white border border-zinc-200 flex items-center justify-center text-zinc-400 group-hover:text-zinc-900 mb-2 transition-colors">
-                        <UploadCloud size={24} />
-                      </div>
-                    )}
-                    <p className="text-xs font-bold text-zinc-800">
-                      {embedUrl.startsWith('data:image/') ? 'Image Ready' : 'Choose an image to upload'}
-                    </p>
-                    <p className="text-[10px] text-zinc-500 mt-1">PNG, JPG or WebP (max 1MB)</p>
-                  </label>
+                    </div>
+                  )}
 
-                  <div className="flex items-center gap-3">
-                    <div className="h-px bg-zinc-200 flex-1" />
-                    <span className="text-[10px] font-bold text-zinc-400 uppercase">OR</span>
-                    <div className="h-px bg-zinc-200 flex-1" />
+                  <div className="flex items-center justify-end gap-2 pt-2 border-t border-zinc-100 dark:border-zinc-800">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setEmbedModalPlatform(null);
+                        setEmbedTextContent('');
+                        setPreviewCopied(false);
+                      }}
+                      className="px-3.5 py-2 min-h-[38px] text-xs font-semibold text-zinc-600 dark:text-zinc-300 hover:bg-zinc-100 dark:hover:bg-zinc-800 rounded-xl cursor-pointer transition-colors"
+                    >
+                      Cancel
+                    </button>
+                    <button
+                      type="button"
+                      onClick={handleSaveEmbed}
+                      disabled={!embedTextContent.trim()}
+                      className="px-4 py-2 min-h-[38px] text-xs font-bold text-white bg-blue-600 hover:bg-blue-700 disabled:opacity-50 rounded-xl flex items-center gap-1.5 cursor-pointer shadow-sm transition-all"
+                    >
+                      <Check size={14} />
+                      <span>Insert Text Embed</span>
+                    </button>
                   </div>
-
-                  {/* URL Input */}
+                </div>
+              ) : (
+                <div className="space-y-3">
                   <div>
-                    <label className="block text-[11px] font-bold text-zinc-500 mb-1.5 uppercase">
-                      Image URL
+                    <label className="block text-xs font-semibold text-zinc-600 dark:text-zinc-300 mb-1">
+                      {embedModalPlatform} URL
                     </label>
-                    <div className="relative">
-                      <ImageIcon size={14} className="absolute left-3 top-1/2 -translate-y-1/2 text-zinc-400" />
-                      <input
-                        type="url"
-                        value={embedUrl.startsWith('data:image/') ? '' : embedUrl}
-                        onChange={(e) => setEmbedUrl(e.target.value)}
-                        placeholder="https://images.unsplash.com/photo-..."
-                        className="w-full pl-9 pr-3 py-2 text-xs border border-zinc-300 rounded-xl focus:outline-none focus:border-zinc-900"
-                      />
-                    </div>
+                    <input
+                      type="url"
+                      value={embedUrl}
+                      onChange={(e) => setEmbedUrl(e.target.value)}
+                      placeholder={`https://${embedModalPlatform.toLowerCase()}.com/...`}
+                      className="w-full px-3 py-2 min-h-[40px] text-xs bg-white dark:bg-zinc-800 text-zinc-900 dark:text-zinc-100 border border-zinc-300 dark:border-zinc-700 rounded-xl focus:outline-none focus:border-purple-500 focus:ring-2 focus:ring-purple-500/15"
+                      autoFocus
+                    />
                   </div>
-                </div>
-
-                <div className="flex items-center justify-end gap-2.5 pt-2">
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setEmbedModalPlatform(null);
-                      setEmbedUrl('');
-                    }}
-                    className="px-4 py-2 text-xs font-semibold text-zinc-600 hover:bg-zinc-100 rounded-xl cursor-pointer"
-                  >
-                    Cancel
-                  </button>
-                  <button
-                    type="button"
-                    onClick={handleSaveEmbed}
-                    disabled={!embedUrl.trim() || imageUploadLoading}
-                    className="px-5 py-2 text-xs font-bold text-white bg-zinc-900 hover:bg-zinc-800 disabled:opacity-50 rounded-xl flex items-center gap-1.5 cursor-pointer shadow-sm transition-all"
-                  >
-                    <Check size={14} />
-                    <span>Insert Image</span>
-                  </button>
-                </div>
-              </div>
-            ) : embedModalPlatform === 'Text' ? (
-              <div className="space-y-4 flex-1 overflow-y-auto pr-1">
-                {/* Text Content */}
-                <div>
-                  <label className="block text-xs font-bold text-zinc-700 mb-1">
-                    Text Content <span className="text-rose-500">*</span>
-                  </label>
-                  <textarea
-                    rows={4}
-                    value={embedTextContent}
-                    onChange={(e) => setEmbedTextContent(e.target.value)}
-                    placeholder="Type or paste the text content you want to embed in your document..."
-                    className="w-full px-3 py-2.5 text-xs sm:text-sm border border-zinc-300 rounded-xl focus:outline-none focus:border-zinc-900 focus:ring-1 focus:ring-zinc-900/10 resize-none font-medium leading-relaxed"
-                    autoFocus
-                  />
-                </div>
-
-                {/* Live Preview Box with Copy Button */}
-                {embedTextContent.trim() && (
-                  <div>
-                    <div className="flex items-center justify-between mb-1.5">
-                      <label className="text-[11px] font-bold uppercase tracking-wider text-zinc-500">
-                        Live Preview
-                      </label>
-                      <button
-                        type="button"
-                        onClick={handleCopyPreviewText}
-                        title="Copy preview text"
-                        className="inline-flex items-center gap-1.5 px-2.5 py-1 text-xs font-semibold rounded-lg border border-zinc-200 bg-white hover:bg-zinc-100 active:bg-zinc-200 text-zinc-700 transition-colors cursor-pointer shadow-2xs"
-                      >
-                        {previewCopied ? (
-                          <>
-                            <Check size={13} className="text-emerald-600" />
-                            <span className="text-emerald-700 font-bold">Copied!</span>
-                          </>
-                        ) : (
-                          <>
-                            <Copy size={13} className="text-zinc-500" />
-                            <span>Copy</span>
-                          </>
-                        )}
-                      </button>
-                    </div>
-                    <div className="p-3 bg-zinc-50/70 border border-zinc-200 rounded-xl">
-                      <div className="p-3.5 rounded-xl bg-white border border-zinc-200 shadow-2xs">
-                        <p className="text-xs sm:text-sm text-zinc-800 whitespace-pre-wrap leading-relaxed font-medium">
-                          {embedTextContent}
-                        </p>
-                      </div>
-                    </div>
+                  <div className="flex items-center justify-end gap-2 pt-2">
+                    <button
+                      type="button"
+                      onClick={() => setEmbedModalPlatform(null)}
+                      className="px-3.5 py-2 min-h-[38px] text-xs font-semibold text-zinc-600 dark:text-zinc-300 hover:bg-zinc-100 dark:hover:bg-zinc-800 rounded-xl cursor-pointer"
+                    >
+                      Cancel
+                    </button>
+                    <button
+                      type="button"
+                      onClick={handleSaveEmbed}
+                      disabled={!embedUrl.trim()}
+                      className="px-4 py-2 min-h-[38px] text-xs font-bold text-white bg-purple-600 hover:bg-purple-700 disabled:opacity-50 rounded-xl flex items-center gap-1.5 cursor-pointer"
+                    >
+                      <Check size={14} />
+                      <span>Insert Embed</span>
+                    </button>
                   </div>
-                )}
-
-                {/* Modal Footer */}
-                <div className="flex items-center justify-end gap-2 pt-2 border-t border-zinc-100">
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setEmbedModalPlatform(null);
-                      setEmbedTextContent('');
-                      setPreviewCopied(false);
-                    }}
-                    className="px-3.5 py-2 text-xs font-semibold text-zinc-600 hover:bg-zinc-100 rounded-xl cursor-pointer transition-colors"
-                  >
-                    Cancel
-                  </button>
-                  <button
-                    type="button"
-                    onClick={handleSaveEmbed}
-                    disabled={!embedTextContent.trim()}
-                    className="px-4 py-2 text-xs font-bold text-white bg-[#3895CF] hover:bg-[#3283b8] active:bg-[#2d73a1] disabled:opacity-50 rounded-xl flex items-center gap-1.5 cursor-pointer shadow-sm transition-all"
-                  >
-                    <Check size={14} />
-                    <span>Insert Text Embed</span>
-                  </button>
-                </div>
-              </div>
-            ) : (
-              <div className="space-y-3">
-                <div>
-                  <label className="block text-xs font-semibold text-zinc-600 mb-1">
-                    {embedModalPlatform} URL
-                  </label>
-                  <input
-                    type="url"
-                    value={embedUrl}
-                    onChange={(e) => setEmbedUrl(e.target.value)}
-                    placeholder={`https://${embedModalPlatform.toLowerCase()}.com/...`}
-                    className="w-full px-3 py-2 text-xs border border-zinc-300 rounded-lg focus:outline-none focus:border-zinc-900"
-                    autoFocus
-                  />
-                </div>
-                <div className="flex items-center justify-end gap-2 pt-2">
-                  <button
-                    type="button"
-                    onClick={() => setEmbedModalPlatform(null)}
-                    className="px-3 py-2 text-xs font-semibold text-zinc-600 hover:bg-zinc-100 rounded-lg cursor-pointer"
-                  >
-                    Cancel
-                  </button>
-                  <button
-                    type="button"
-                    onClick={handleSaveEmbed}
-                    disabled={!embedUrl.trim()}
-                    className="px-4 py-2 text-xs font-bold text-white bg-zinc-900 hover:bg-zinc-800 disabled:opacity-50 rounded-lg flex items-center gap-1.5 cursor-pointer"
-                  >
-                    <Check size={14} />
-                    <span>Insert Embed</span>
-                  </button>
-                </div>
-              </div>
-            )}
-          </div>
-        </div>
-      )}
-
-      {/* AI Prompt Modal Popup */}
-      {showAIModal && (
-        <div className="fixed inset-0 z-50 bg-zinc-950/40 backdrop-blur-xs flex items-center justify-center p-3">
-          <div className="w-full max-w-md bg-white rounded-2xl p-5 sm:p-6 shadow-2xl border border-zinc-200">
-            <div className="flex items-center justify-between mb-4">
-              <div className="flex items-center gap-2">
-                <div className="w-7 h-7 rounded-lg bg-amber-100 flex items-center justify-center text-amber-700">
-                  <Sparkles size={16} className="fill-amber-500" />
-                </div>
-                <h4 className="text-sm font-bold text-zinc-900">Generate AI Description</h4>
-              </div>
-              <button
-                type="button"
-                onClick={() => setShowAIModal(false)}
-                className="p-1 rounded text-zinc-400 hover:text-zinc-700 cursor-pointer"
-                disabled={isGeneratingAI}
-              >
-                <X size={16} />
-              </button>
-            </div>
-            <div className="space-y-4">
-              <div>
-                <label className="block text-xs font-semibold text-zinc-600 mb-1.5">
-                  Select Model
-                </label>
-                <select
-                  value={selectedModel}
-                  onChange={(e) => setSelectedModel(e.target.value)}
-                  className="w-full px-3 py-2 text-xs border border-zinc-300 rounded-xl focus:outline-none focus:border-zinc-900 focus:ring-1 focus:ring-zinc-900/10"
-                  disabled={isGeneratingAI}
-                >
-                  {MODELS.map((m) => (
-                    <option key={m.id} value={m.id}>
-                      {m.name}
-                    </option>
-                  ))}
-                </select>
-              </div>
-
-              <div>
-                <label className="block text-xs font-semibold text-zinc-600 mb-1.5">
-                  Description / Prompt Instructions
-                </label>
-                <textarea
-                  value={aiPromptInput}
-                  onChange={(e) => setAiPromptInput(e.target.value)}
-                  placeholder="Describe what the AI should write about (e.g. 'Write a detailed summary of local music events' or 'An introduction to movie news')"
-                  rows={4}
-                  className="w-full px-3 py-2 text-xs border border-zinc-300 rounded-xl focus:outline-none focus:border-zinc-900 focus:ring-1 focus:ring-zinc-900/10 placeholder:text-zinc-400"
-                  autoFocus
-                  disabled={isGeneratingAI}
-                />
-              </div>
-
-              {aiError && (
-                <div className="bg-rose-50 border border-rose-100 p-2.5 rounded-xl text-rose-800 text-[11px] font-semibold flex items-center justify-between gap-2">
-                  <span>{aiError}</span>
-                  <button
-                    type="button"
-                    onClick={() => setAiError('')}
-                    className="text-rose-500 hover:text-rose-700 font-bold shrink-0"
-                  >
-                    Dismiss
-                  </button>
                 </div>
               )}
+            </div>
+          </div>,
+          document.body
+        )}
 
-              <div className="flex items-center justify-end gap-2.5 pt-1">
+      {/* AI PROMPT MODAL POPUP */}
+      {showAIModal &&
+        typeof document !== 'undefined' &&
+        createPortal(
+          <div
+            className="fixed inset-0 z-[80] bg-zinc-950/55 backdrop-blur-xs flex items-center justify-center p-3 sm:p-4"
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="ai-generate-modal-title"
+          >
+            <div className="w-full max-w-md bg-white dark:bg-zinc-900 rounded-2xl p-5 sm:p-6 shadow-2xl border border-zinc-200 dark:border-zinc-800">
+              <div className="flex items-center justify-between mb-4 pb-3 border-b border-zinc-100 dark:border-zinc-800">
+                <div className="flex items-center gap-2.5">
+                  <div className="w-8 h-8 rounded-xl bg-amber-100 dark:bg-amber-950/60 flex items-center justify-center text-amber-700 dark:text-amber-300">
+                    <Sparkles size={16} className="fill-amber-500" />
+                  </div>
+                  <h4 id="ai-generate-modal-title" className="text-sm font-bold text-zinc-900 dark:text-zinc-100">
+                    Generate AI Description
+                  </h4>
+                </div>
                 <button
                   type="button"
                   onClick={() => setShowAIModal(false)}
-                  className="px-3.5 py-2 text-xs font-semibold text-zinc-600 hover:bg-zinc-100 rounded-xl cursor-pointer"
+                  aria-label="Close AI generator"
+                  className="p-1.5 rounded-lg text-zinc-400 hover:text-zinc-700 dark:hover:text-zinc-200 hover:bg-zinc-100 dark:hover:bg-zinc-800 cursor-pointer"
                   disabled={isGeneratingAI}
                 >
-                  Cancel
-                </button>
-                <button
-                  type="button"
-                  onClick={handleGenerateAI}
-                  disabled={!aiPromptInput.trim() || isGeneratingAI}
-                  className="px-4 py-2 text-xs font-bold text-zinc-950 bg-amber-400 hover:bg-amber-300 disabled:opacity-40 rounded-xl flex items-center gap-1.5 shadow-xs cursor-pointer transition-all"
-                >
-                  {isGeneratingAI ? (
-                    <>
-                      <Loader2 size={14} className="animate-spin text-amber-800" />
-                      <span>Generating...</span>
-                    </>
-                  ) : (
-                    <>
-                      <Check size={14} strokeWidth={2.5} />
-                      <span>Insert</span>
-                    </>
-                  )}
+                  <X size={16} />
                 </button>
               </div>
+              <div className="space-y-4">
+                <div>
+                  <label className="block text-xs font-semibold text-zinc-600 dark:text-zinc-300 mb-1.5">
+                    Select Model
+                  </label>
+                  <select
+                    value={selectedModel}
+                    onChange={(e) => setSelectedModel(e.target.value)}
+                    className="w-full px-3 py-2 min-h-[40px] text-xs bg-white dark:bg-zinc-800 text-zinc-900 dark:text-zinc-100 border border-zinc-300 dark:border-zinc-700 rounded-xl focus:outline-none focus:border-amber-500"
+                    disabled={isGeneratingAI}
+                  >
+                    {MODELS.map((m) => (
+                      <option key={m.id} value={m.id}>
+                        {m.name}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+
+                <div>
+                  <label className="block text-xs font-semibold text-zinc-600 dark:text-zinc-300 mb-1.5">
+                    Description / Prompt Instructions
+                  </label>
+                  <textarea
+                    value={aiPromptInput}
+                    onChange={(e) => setAiPromptInput(e.target.value)}
+                    placeholder="Describe what the AI should write about (e.g. 'Write a detailed summary of local music events' or 'An introduction to movie news')"
+                    rows={4}
+                    className="w-full px-3 py-2.5 text-xs bg-white dark:bg-zinc-800 text-zinc-900 dark:text-zinc-100 border border-zinc-300 dark:border-zinc-700 rounded-xl focus:outline-none focus:border-amber-500 placeholder:text-zinc-400"
+                    autoFocus
+                    disabled={isGeneratingAI}
+                  />
+                </div>
+
+                {aiError && (
+                  <div className="bg-rose-50 dark:bg-rose-950/40 border border-rose-100 dark:border-rose-900/60 p-2.5 rounded-xl text-rose-800 dark:text-rose-200 text-[11px] font-semibold flex items-center justify-between gap-2">
+                    <span>{aiError}</span>
+                    <button
+                      type="button"
+                      onClick={() => setAiError('')}
+                      className="text-rose-500 dark:text-rose-300 hover:text-rose-700 font-bold shrink-0 cursor-pointer"
+                    >
+                      Dismiss
+                    </button>
+                  </div>
+                )}
+
+                <div className="flex items-center justify-end gap-2.5 pt-1">
+                  <button
+                    type="button"
+                    onClick={() => setShowAIModal(false)}
+                    className="px-3.5 py-2 min-h-[38px] text-xs font-semibold text-zinc-600 dark:text-zinc-300 hover:bg-zinc-100 dark:hover:bg-zinc-800 rounded-xl cursor-pointer"
+                    disabled={isGeneratingAI}
+                  >
+                    Cancel
+                  </button>
+                  <button
+                    type="button"
+                    onClick={handleGenerateAI}
+                    disabled={!aiPromptInput.trim() || isGeneratingAI}
+                    className="px-4 py-2 min-h-[38px] text-xs font-bold text-zinc-950 bg-amber-400 hover:bg-amber-300 disabled:opacity-40 rounded-xl flex items-center gap-1.5 shadow-xs cursor-pointer transition-all"
+                  >
+                    {isGeneratingAI ? (
+                      <>
+                        <Loader2 size={14} className="animate-spin text-amber-800" />
+                        <span>Generating...</span>
+                      </>
+                    ) : (
+                      <>
+                        <Check size={14} strokeWidth={2.5} />
+                        <span>Insert</span>
+                      </>
+                    )}
+                  </button>
+                </div>
+              </div>
             </div>
-          </div>
-        </div>
-      )}
+          </div>,
+          document.body
+        )}
     </div>
   );
 }

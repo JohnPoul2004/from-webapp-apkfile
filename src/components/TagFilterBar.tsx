@@ -1,6 +1,7 @@
 import React, { useRef, useState, useEffect, useCallback } from 'react';
-import { Tag, X, Filter, ChevronLeft, ChevronRight } from 'lucide-react';
+import { X, Filter, ChevronLeft, ChevronRight, Check, PauseCircle } from 'lucide-react';
 import { getTagStyle } from '../utils/tagHelper';
+import { fetchTagStatusMap } from '../utils/tagService';
 
 export interface TagWithCount {
   name: string;
@@ -12,6 +13,7 @@ interface TagFilterBarProps {
   selectedTag: string | null;
   onSelectTag: (tag: string | null) => void;
   totalItemsCount: number;
+  userId?: string;
   className?: string;
 }
 
@@ -20,11 +22,27 @@ export const TagFilterBar: React.FC<TagFilterBarProps> = ({
   selectedTag,
   onSelectTag,
   totalItemsCount,
+  userId,
   className = ''
 }) => {
   const containerRef = useRef<HTMLDivElement>(null);
   const [canScrollLeft, setCanScrollLeft] = useState(false);
   const [canScrollRight, setCanScrollRight] = useState(false);
+  const [tagStatusMap, setTagStatusMap] = useState<Record<string, boolean>>({});
+
+  useEffect(() => {
+    let mounted = true;
+    const loadStatuses = async () => {
+      const map = await fetchTagStatusMap(userId);
+      if (mounted) setTagStatusMap(map);
+    };
+    loadStatuses();
+    window.addEventListener('dmm-tags-updated', loadStatuses);
+    return () => {
+      mounted = false;
+      window.removeEventListener('dmm-tags-updated', loadStatuses);
+    };
+  }, [userId]);
 
   const checkScroll = useCallback(() => {
     const el = containerRef.current;
@@ -57,13 +75,15 @@ export const TagFilterBar: React.FC<TagFilterBarProps> = ({
   }
 
   return (
-    <div className={`relative flex items-center w-full select-none ${className}`}>
+    <div
+      className={`relative flex items-center w-full select-none font-['Montserrat',sans-serif] ${className}`}
+    >
       {/* Left Scroll Button */}
       {canScrollLeft && (
         <button
           type="button"
           onClick={() => scrollTags('left')}
-          className="absolute left-0 z-20 hidden sm:flex items-center justify-center w-6 h-6 rounded-full bg-white dark:bg-zinc-800 border border-zinc-200 dark:border-zinc-700 shadow-sm text-zinc-600 dark:text-zinc-300 hover:bg-zinc-100 cursor-pointer -ml-1 transition-transform active:scale-95"
+          className="absolute left-0 z-20 hidden sm:flex items-center justify-center w-6 h-6 rounded-full bg-white dark:bg-[#0F172A] border border-[#E2E8F0] dark:border-[#334155] shadow-sm text-[#475569] dark:text-[#CBD5E1] hover:bg-[#F1F5F9] cursor-pointer -ml-1 transition-transform active:scale-95"
           aria-label="Scroll tags left"
         >
           <ChevronLeft size={13} />
@@ -72,7 +92,7 @@ export const TagFilterBar: React.FC<TagFilterBarProps> = ({
 
       {/* Left Fade Mask */}
       {canScrollLeft && (
-        <div className="absolute left-0 top-0 bottom-0 w-6 bg-gradient-to-r from-zinc-50 dark:from-zinc-950 to-transparent pointer-events-none z-10" />
+        <div className="absolute left-0 top-0 bottom-0 w-6 bg-gradient-to-r from-zinc-50 dark:from-[#09090B] to-transparent pointer-events-none z-10" />
       )}
 
       {/* Scrollable Container */}
@@ -81,8 +101,8 @@ export const TagFilterBar: React.FC<TagFilterBarProps> = ({
         className="flex items-center gap-1.5 overflow-x-auto no-scrollbar py-1 text-xs w-full scroll-smooth touch-pan-x"
         style={{ WebkitOverflowScrolling: 'touch', overscrollBehaviorX: 'contain' }}
       >
-        <div className="flex items-center gap-1 text-zinc-400 font-bold shrink-0 text-[11px] uppercase tracking-wider pr-1">
-          <Filter size={12} className="text-zinc-500" />
+        <div className="flex items-center gap-1 text-[#64748B] dark:text-[#94A3B8] font-bold shrink-0 text-[11px] uppercase tracking-wider pr-1">
+          <Filter size={12} />
           <span>Tags:</span>
         </div>
 
@@ -90,18 +110,18 @@ export const TagFilterBar: React.FC<TagFilterBarProps> = ({
         <button
           type="button"
           onClick={() => onSelectTag(null)}
-          className={`px-2.5 py-1 rounded-lg text-xs font-bold transition-all cursor-pointer shrink-0 flex items-center gap-1.5 touch-manipulation min-h-[32px] ${
+          className={`px-3 py-1 rounded-full text-xs font-bold transition-all cursor-pointer shrink-0 flex items-center gap-1.5 touch-manipulation min-h-[32px] ${
             selectedTag === null
-              ? 'bg-zinc-900 dark:bg-zinc-100 text-white dark:text-zinc-900 shadow-xs'
-              : 'bg-zinc-100 dark:bg-zinc-800/80 text-zinc-600 dark:text-zinc-300 hover:bg-zinc-200 dark:hover:bg-zinc-700'
+              ? 'bg-[#0F172A] dark:bg-white text-white dark:text-[#0F172A] shadow-xs'
+              : 'bg-[#F1F5F9] dark:bg-[#1E293B] text-[#475569] dark:text-[#CBD5E1] hover:bg-[#E2E8F0] dark:hover:bg-[#334155]'
           }`}
         >
           <span>All</span>
           <span
-            className={`text-[10px] px-1.5 py-0.2 rounded-full ${
+            className={`text-[10px] px-1.5 py-0.2 rounded-full tabular-nums ${
               selectedTag === null
-                ? 'bg-white/20 text-white dark:bg-black/20 dark:text-zinc-900'
-                : 'bg-zinc-200 dark:bg-zinc-700 text-zinc-500 dark:text-zinc-400'
+                ? 'bg-white/20 text-white dark:bg-black/15 dark:text-[#0F172A]'
+                : 'bg-[#E2E8F0] dark:bg-[#0F172A] text-[#64748B] dark:text-[#94A3B8]'
             }`}
           >
             {totalItemsCount}
@@ -110,33 +130,45 @@ export const TagFilterBar: React.FC<TagFilterBarProps> = ({
 
         {/* Individual Tag Chips */}
         {tags.map(({ name, count }) => {
-          const isSelected = selectedTag?.toLowerCase() === name.toLowerCase();
+          const key = name.toLowerCase();
+          const isSelected = selectedTag?.toLowerCase() === key;
+          const isActive = tagStatusMap[key] !== false;
           const style = getTagStyle(name);
+
+          let chipStyle = '';
+          if (isSelected) {
+            chipStyle =
+              'bg-[#2563EB] dark:bg-[#3B82F6] text-white border-[#2563EB] dark:border-[#60A5FA] ring-2 ring-[#2563EB]/25 shadow-xs';
+          } else if (!isActive) {
+            chipStyle =
+              'bg-[#F1F5F9] dark:bg-[#1E293B]/50 border-dashed border-[#CBD5E1] dark:border-[#334155] text-[#64748B] dark:text-[#94A3B8] opacity-80 hover:opacity-100';
+          } else {
+            chipStyle = `${style.bg} ${style.text} ${style.border} ${style.darkBg} ${style.darkText} ${style.darkBorder} hover:shadow-2xs`;
+          }
 
           return (
             <button
               key={name}
               type="button"
               onClick={() => onSelectTag(isSelected ? null : name)}
-              className={`px-2.5 py-1 rounded-lg text-xs font-bold border transition-all cursor-pointer shrink-0 flex items-center gap-1.5 touch-manipulation min-h-[32px] ${
-                isSelected
-                  ? `${style.bg} ${style.text} ${style.border} ${style.darkBg} ${style.darkText} ${style.darkBorder} ring-2 ring-zinc-900 dark:ring-zinc-100 shadow-xs scale-102`
-                  : 'bg-white dark:bg-zinc-800/60 border-zinc-200 dark:border-zinc-700 text-zinc-700 dark:text-zinc-300 hover:border-zinc-300 dark:hover:border-zinc-600 hover:bg-zinc-50 dark:hover:bg-zinc-800'
-              }`}
+              className={`px-3 py-1 rounded-full text-xs font-semibold border transition-all cursor-pointer shrink-0 flex items-center gap-1.5 touch-manipulation min-h-[32px] ${chipStyle}`}
             >
+              {isSelected ? (
+                <Check size={11} className="shrink-0" />
+              ) : !isActive ? (
+                <PauseCircle size={11} className="shrink-0 opacity-75" />
+              ) : null}
               <span>#{name}</span>
               <span
-                className={`text-[10px] px-1.5 py-0.2 rounded-full ${
+                className={`text-[10px] px-1.5 py-0.2 rounded-full tabular-nums ${
                   isSelected
-                    ? 'bg-black/10 dark:bg-white/10'
-                    : 'bg-zinc-100 dark:bg-zinc-700 text-zinc-400 dark:text-zinc-400'
+                    ? 'bg-white/20 text-white'
+                    : 'bg-black/5 dark:bg-white/10 opacity-85'
                 }`}
               >
                 {count}
               </span>
-              {isSelected && (
-                <X size={12} className="opacity-60 hover:opacity-100 ml-0.5" />
-              )}
+              {isSelected && <X size={12} className="opacity-80 hover:opacity-100 ml-0.5" />}
             </button>
           );
         })}
@@ -145,16 +177,16 @@ export const TagFilterBar: React.FC<TagFilterBarProps> = ({
           <button
             type="button"
             onClick={() => onSelectTag(null)}
-            className="text-[11px] text-zinc-500 hover:text-zinc-900 dark:hover:text-zinc-200 underline font-semibold shrink-0 ml-1 cursor-pointer whitespace-nowrap min-h-[32px] flex items-center"
+            className="text-[11px] text-[#64748B] hover:text-[#0F172A] dark:hover:text-white underline font-semibold shrink-0 ml-1 cursor-pointer whitespace-nowrap min-h-[32px] flex items-center"
           >
-            Clear tag filter
+            Clear filter
           </button>
         )}
       </div>
 
       {/* Right Fade Mask */}
       {canScrollRight && (
-        <div className="absolute right-0 top-0 bottom-0 w-6 bg-gradient-to-l from-zinc-50 dark:from-zinc-950 to-transparent pointer-events-none z-10" />
+        <div className="absolute right-0 top-0 bottom-0 w-6 bg-gradient-to-l from-zinc-50 dark:from-[#09090B] to-transparent pointer-events-none z-10" />
       )}
 
       {/* Right Scroll Button */}
@@ -162,7 +194,7 @@ export const TagFilterBar: React.FC<TagFilterBarProps> = ({
         <button
           type="button"
           onClick={() => scrollTags('right')}
-          className="absolute right-0 z-20 hidden sm:flex items-center justify-center w-6 h-6 rounded-full bg-white dark:bg-zinc-800 border border-zinc-200 dark:border-zinc-700 shadow-sm text-zinc-600 dark:text-zinc-300 hover:bg-zinc-100 cursor-pointer -mr-1 transition-transform active:scale-95"
+          className="absolute right-0 z-20 hidden sm:flex items-center justify-center w-6 h-6 rounded-full bg-white dark:bg-[#0F172A] border border-[#E2E8F0] dark:border-[#334155] shadow-sm text-[#475569] dark:text-[#CBD5E1] hover:bg-[#F1F5F9] cursor-pointer -mr-1 transition-transform active:scale-95"
           aria-label="Scroll tags right"
         >
           <ChevronRight size={13} />

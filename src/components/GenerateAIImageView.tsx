@@ -1,5 +1,4 @@
 import React, { useState, useEffect, useRef } from 'react';
-import { getApiUrl } from '../utils/apiConfig';
 import {
   Sparkles,
   Image as ImageIcon,
@@ -15,35 +14,51 @@ import {
   Loader2,
   AlertCircle,
   AlertTriangle,
-  ExternalLink,
   Plus,
   Maximize2,
   X,
-  Share2,
-  Layers,
   Sliders,
   Eye,
-  ArrowRight,
-  Lock,
   ArrowUpRight,
-  RefreshCw
+  RefreshCw,
+  Camera,
+  Film,
+  Palette,
+  Box,
+  Paintbrush,
+  BookmarkCheck,
+  Bookmark,
+  Share2,
+  Lock,
+  CheckCircle2,
+  Layers,
+  Settings2
 } from 'lucide-react';
 import { motion, AnimatePresence } from 'motion/react';
+import { collection, doc, setDoc, deleteDoc, onSnapshot } from 'firebase/firestore';
+import { db, auth } from '../firebase';
 import { UserProfile, QuotaTierName } from '../types';
+import { uploadMediaFileToStorage } from '../utils/storageHelper';
+import { getCycleAiImagesUsed, setCycleAiUsageLocal } from '../data/quotaTiers';
+import { consumeAiQuotaWithBackend } from '../utils/quotaSyncClient';
 
 export interface GeneratedPhotoItem {
   id: string;
   imageUrl: string;
   imageBase64?: string;
+  mimeType?: string;
   prompt: string;
+  style?: string;
+  quality?: 'Standard' | 'High';
   modelUsed: string;
   aspectRatio: string;
   createdAt: string;
+  userId?: string;
 }
 
 export type GeminiImageModelId =
   | 'gemini-3.1-flash-lite-image'
-  | 'gemini-3.1-flash-image'
+  | 'gemini-nano-banana-2.1'
   | 'gemini-3-pro-image';
 
 export interface GeminiImageModelOption {
@@ -57,41 +72,91 @@ export const GEMINI_IMAGE_MODELS: GeminiImageModelOption[] = [
   {
     id: 'gemini-3.1-flash-lite-image',
     name: 'Gemini Nano Banana (Flash Lite)',
-    tag: 'Ultra Fast Nano',
-    description: 'Lightning-fast, lightweight image model fine-tuned for vibrant visuals and instant rendering.'
+    tag: 'Standard · Fast',
+    description: 'Fast, lightweight image model fine-tuned for prompt accuracy and rapid Base64 rendering.'
   },
   {
-    id: 'gemini-3.1-flash-image',
-    name: 'Gemini Nano Banana 2 (Flash Image)',
-    tag: 'Recommended',
-    description: 'High-quality image generation with vibrant illustrations, infographics, and crisp details.'
+    id: 'gemini-nano-banana-2.1',
+    name: 'Gemini Nano Banana 2.1 (High Quality)',
+    tag: 'High Quality · 1K',
+    description: 'High-fidelity image generation supporting rich detail, vibrant textures, and 1K resolution.'
   },
   {
     id: 'gemini-3-pro-image',
     name: 'Gemini Nano Banana Pro (3 Pro Image)',
-    tag: 'Pro Reasoning',
+    tag: 'Pro Studio',
     description: 'Deep spatial composition, complex multi-object prompts, and cinematic framing.'
   }
 ];
 
 export const ASPECT_RATIOS = [
-  { id: '1:1', label: '1:1 (Square)', desc: 'Ideal for Instagram & Profile Avatars' },
-  { id: '16:9', label: '16:9 (Landscape)', desc: 'Ideal for Banners, Headers & Desktop' },
-  { id: '9:16', label: '9:16 (Portrait)', desc: 'Ideal for Mobile Stories, Reels & Shorts' },
-  { id: '4:3', label: '4:3 (Classic)', desc: 'Standard photo landscape ratio' },
-  { id: '3:4', label: '3:4 (Tall)', desc: 'Standard photo portrait ratio' }
+  { id: '1:1', label: '1:1', name: 'Square', desc: 'Social & Profile Avatars' },
+  { id: '16:9', label: '16:9', name: 'Landscape', desc: 'Banners, Video & Desktop' },
+  { id: '9:16', label: '9:16', name: 'Portrait', desc: 'Stories, Reels & Shorts' },
+  { id: '4:3', label: '4:3', name: 'Classic', desc: 'Standard Landscape' },
+  { id: '3:4', label: '3:4', name: 'Tall', desc: 'Standard Portrait' }
+];
+
+export const IMAGE_STYLES = [
+  { id: 'None', label: 'Default', icon: Sparkles, desc: 'Unconstrained prompt aesthetic' },
+  { id: 'Realistic', label: 'Realistic', icon: Eye, desc: 'True-to-life textures and details' },
+  { id: 'Cinematic', label: 'Cinematic', icon: Film, desc: 'Dramatic lighting, 35mm film still' },
+  { id: 'Anime', label: 'Anime', icon: Sparkles, desc: 'Vibrant Japanese anime art style' },
+  { id: 'Illustration', label: 'Illustration', icon: Palette, desc: 'Vector and graphic editorial illustration' },
+  { id: '3D Render', label: '3D Render', icon: Box, desc: 'Octane 3D, raytraced studio lighting' },
+  { id: 'Digital Art', label: 'Digital Art', icon: Paintbrush, desc: 'Concept art and digital painting' },
+  { id: 'Photography', label: 'Photography', icon: Camera, desc: 'Sharp DSLR focus, natural depth of field' },
+];
+
+export const IMAGE_QUALITIES = [
+  { id: 'Standard', label: 'Standard Quality', desc: 'Fast rendering, optimized payload size' },
+  { id: 'High', label: 'High Quality', desc: '1K resolution with rich texture clarity' },
+];
+
+export const NUMBER_OF_IMAGES = [
+  { id: 1, label: '1 Image' },
+  { id: 2, label: '2 Images' },
 ];
 
 const SAMPLE_IMAGE_PROMPTS = [
-  "Create a vibrant infographic that explains photosynthesis as if it were a recipe for a plant's favorite food with sunlight, water, and CO2 in a colorful kids cookbook style.",
-  "Futuristic cyberpunk Manila street with neon billboards, electric jeepneys, rain reflections, and cinematic volumetric amber lighting in 8K resolution.",
+  "Futuristic cyberpunk Manila skyline with neon billboards, electric jeepneys, rain reflections, and volumetric amber lighting in 8K resolution.",
   "Cute 3D Pixar-style baby tarsier wearing tiny aviator glasses and a leather jacket resting on a lush tropical palm leaf.",
-  "Hyperrealistic tropical sunset over Palawan with crystal turquoise waters, limestone cliffs, and warm glowing golden horizon."
+  "Hyperrealistic tropical sunset over Palawan with crystal turquoise waters, limestone cliffs, and warm glowing golden horizon.",
+  "Create a vibrant infographic explaining photosynthesis as a recipe in a colorful children's cookbook style with sunlight and water."
 ];
 
+/**
+ * Validates Base64 string format
+ */
+export const isValidBase64 = (str: string): boolean => {
+  if (!str || typeof str !== 'string') return false;
+  const clean = str.replace(/^data:image\/[a-zA-Z+]+;base64,/, '').trim();
+  if (!clean) return false;
+  try {
+    return btoa(atob(clean)) === clean;
+  } catch {
+    // If length is valid base64 chars
+    return /^[A-Za-z0-9+/=]+$/.test(clean);
+  }
+};
+
+/**
+ * Ensures a valid data URL without duplicate prefixes
+ */
+export const formatBase64DataUrl = (base64?: string, mimeType = 'image/png'): string => {
+  if (!base64 || typeof base64 !== 'string') return '';
+  const trimmed = base64.trim();
+  if (trimmed.startsWith('data:image/')) {
+    return trimmed;
+  }
+  const clean = trimmed.replace(/\s+/g, '');
+  const mime = mimeType || 'image/png';
+  return `data:${mime};base64,${clean}`;
+};
+
 export const getDefaultFallbackSvgUri = (aspectRatio = '1:1'): string => {
-  const w = aspectRatio === '16:9' ? 1280 : aspectRatio === '9:16' ? 720 : 1024;
-  const h = aspectRatio === '16:9' ? 720 : aspectRatio === '9:16' ? 1280 : 1024;
+  const w = aspectRatio === '16:9' ? 1280 : aspectRatio === '9:16' ? 720 : aspectRatio === '4:3' ? 1024 : aspectRatio === '3:4' ? 768 : 1024;
+  const h = aspectRatio === '16:9' ? 720 : aspectRatio === '9:16' ? 1280 : aspectRatio === '4:3' ? 768 : aspectRatio === '3:4' ? 1024 : 1024;
   const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="${w}" height="${h}" viewBox="0 0 ${w} ${h}">
     <defs>
       <linearGradient id="bg" x1="0%" y1="0%" x2="100%" y2="100%">
@@ -112,7 +177,7 @@ export const getDefaultFallbackSvgUri = (aspectRatio = '1:1'): string => {
   return `data:image/svg+xml;charset=utf-8,${encodeURIComponent(svg)}`;
 };
 
-export const resolveImageSrc = (item?: { imageUrl?: string; imageBase64?: string; aspectRatio?: string } | null): string => {
+export const resolveImageSrc = (item?: { imageUrl?: string; imageBase64?: string; mimeType?: string; aspectRatio?: string } | null): string => {
   if (!item) return getDefaultFallbackSvgUri();
   const url = (item.imageUrl || '').trim();
   const b64 = (item.imageBase64 || '').trim();
@@ -121,12 +186,10 @@ export const resolveImageSrc = (item?: { imageUrl?: string; imageBase64?: string
     return url;
   }
   if (b64) {
-    if (b64.startsWith('data:image/')) return b64;
-    return `data:image/png;base64,${b64}`;
+    return formatBase64DataUrl(b64, item.mimeType || 'image/png');
   }
   if (url) {
-    if (url.startsWith('data:')) return url;
-    return `data:image/png;base64,${url}`;
+    return formatBase64DataUrl(url, item.mimeType || 'image/png');
   }
   return getDefaultFallbackSvgUri(item.aspectRatio);
 };
@@ -181,20 +244,38 @@ export function GenerateAIImageView({
   const [promptInput, setPromptInput] = useState('');
   const [selectedModel, setSelectedModel] = useState<GeminiImageModelId>('gemini-3.1-flash-lite-image');
   const [selectedAspectRatio, setSelectedAspectRatio] = useState('1:1');
+  const [selectedStyle, setSelectedStyle] = useState('None');
+  const [selectedQuality, setSelectedQuality] = useState<'Standard' | 'High'>('Standard');
+  const [imageCount, setImageCount] = useState<number>(1);
   const [isModelDropdownOpen, setIsModelDropdownOpen] = useState(false);
   const [isGenerating, setIsGenerating] = useState(false);
+  const [isSaving, setIsSaving] = useState(false);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
 
-  // Monthly image generations quota tracking
-  const [monthlyImagesUsed, setMonthlyImagesUsed] = useState<number>(() => {
-    try {
-      const monthKey = getMonthKey();
-      const stored = localStorage.getItem(`dmm_gemini_monthly_images_${monthKey}`) || localStorage.getItem(`dmm_gemini_daily_images_${monthKey}`);
-      return stored ? parseInt(stored, 10) : 0;
-    } catch {
-      return 0;
-    }
-  });
+  // Track saved image IDs in Firestore
+  const [savedIds, setSavedIds] = useState<Set<string>>(new Set());
+
+  // Monthly image generations quota tracking (cycle-aware & live-synced with resets)
+  const [monthlyImagesUsed, setMonthlyImagesUsed] = useState<number>(() =>
+    getCycleAiImagesUsed()
+  );
+
+  useEffect(() => {
+    const syncUsage = () => {
+      setMonthlyImagesUsed(getCycleAiImagesUsed());
+    };
+    const handleReset = () => {
+      setMonthlyImagesUsed(0);
+    };
+    window.addEventListener('dmm-image-quota-updated', syncUsage);
+    window.addEventListener('dmm-quota-state-updated', syncUsage);
+    window.addEventListener('dmm-quota-reset', handleReset);
+    return () => {
+      window.removeEventListener('dmm-image-quota-updated', syncUsage);
+      window.removeEventListener('dmm-quota-state-updated', syncUsage);
+      window.removeEventListener('dmm-quota-reset', handleReset);
+    };
+  }, []);
 
   // Calculate image quota limits
   const { limit: imageQuotaLimit, isUnlimited } = getGeminiImageQuotaLimit(activeQuotaTier);
@@ -202,7 +283,7 @@ export function GenerateAIImageView({
   const isImageQuotaExceeded = !isUnlimited && remainingImages <= 0;
   const imageUsagePercentage = isUnlimited ? 0 : Math.min(100, Math.round((monthlyImagesUsed / imageQuotaLimit) * 100));
 
-  // Latest generated photo - initialized from saved photos if available
+  // Latest generated photo (allows previewing before saving)
   const [latestGenerated, setLatestGenerated] = useState<GeneratedPhotoItem | null>(() => {
     try {
       const stored = localStorage.getItem('dmm_generated_ai_photos');
@@ -212,9 +293,7 @@ export function GenerateAIImageView({
           return parsed[0];
         }
       }
-    } catch {
-      // ignore
-    }
+    } catch {}
     return null;
   });
 
@@ -225,9 +304,7 @@ export function GenerateAIImageView({
       if (stored) {
         return JSON.parse(stored);
       }
-    } catch {
-      // ignore
-    }
+    } catch {}
     return [];
   });
 
@@ -235,7 +312,7 @@ export function GenerateAIImageView({
   const [lightboxPhoto, setLightboxPhoto] = useState<GeneratedPhotoItem | null>(null);
   const [copiedId, setCopiedId] = useState<string | null>(null);
   const [copiedBase64Id, setCopiedBase64Id] = useState<string | null>(null);
-  const [showBase64BoxId, setShowBase64BoxId] = useState<string | null>(null);
+  const [copiedImageId, setCopiedImageId] = useState<string | null>(null);
   const [toastMessage, setToastMessage] = useState<string | null>(null);
   const [gridSearch, setGridSearch] = useState('');
 
@@ -249,14 +326,65 @@ export function GenerateAIImageView({
 
   const modelDropdownRef = useRef<HTMLDivElement>(null);
 
-  // Sync My Photos to LocalStorage
+  // Sync with Firestore for authenticated user's saved images
+  useEffect(() => {
+    const uid = currentUser?.uid || auth.currentUser?.uid;
+    if (!uid) return;
+
+    try {
+      const colRef = collection(db, 'users', uid, 'ai_images');
+      const unsub = onSnapshot(
+        colRef,
+        (snapshot) => {
+          const items: GeneratedPhotoItem[] = [];
+          const ids = new Set<string>();
+          snapshot.forEach((docSnap) => {
+            const d = docSnap.data();
+            ids.add(docSnap.id);
+            items.push({
+              id: docSnap.id,
+              imageUrl: d.imageUrl,
+              imageBase64: d.imageBase64,
+              mimeType: d.mimeType || 'image/png',
+              prompt: d.prompt || '',
+              style: d.style || 'None',
+              quality: d.quality || 'Standard',
+              modelUsed: d.modelUsed || 'Gemini Nano Banana',
+              aspectRatio: d.aspectRatio || '1:1',
+              createdAt: d.createdAt || new Date().toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric' }),
+              userId: uid
+            });
+          });
+          if (items.length > 0) {
+            setMyPhotos(items);
+            setSavedIds(ids);
+          }
+        },
+        (err) => {
+          console.warn('Firestore ai_images listener note:', err);
+        }
+      );
+      return () => unsub();
+    } catch (err) {
+      console.warn('Firestore sync setup note:', err);
+    }
+  }, [currentUser?.uid]);
+
+  // Sync My Photos to LocalStorage cache
   useEffect(() => {
     try {
       localStorage.setItem('dmm_generated_ai_photos', JSON.stringify(myPhotos));
-    } catch {
-      // ignore
-    }
+    } catch {}
   }, [myPhotos]);
+
+  // Auto switch model based on quality selection
+  useEffect(() => {
+    if (selectedQuality === 'High') {
+      setSelectedModel('gemini-nano-banana-2.1');
+    } else if (selectedModel === 'gemini-nano-banana-2.1') {
+      setSelectedModel('gemini-3.1-flash-lite-image');
+    }
+  }, [selectedQuality]);
 
   // Click outside model dropdown
   useEffect(() => {
@@ -272,6 +400,11 @@ export function GenerateAIImageView({
   const showToast = (msg: string) => {
     setToastMessage(msg);
     setTimeout(() => setToastMessage(null), 3000);
+  };
+
+  const handleClearPrompt = () => {
+    setPromptInput('');
+    setErrorMessage(null);
   };
 
   const handleGenerateImage = async (e?: React.FormEvent) => {
@@ -295,13 +428,16 @@ export function GenerateAIImageView({
     setErrorMessage(null);
 
     try {
-      const res = await fetch(getApiUrl('/api/gemini/generate-image'), {
+      const res = await fetch('/api/gemini/generate-image', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           prompt: trimmed,
           model: selectedModel,
-          aspectRatio: selectedAspectRatio
+          aspectRatio: selectedAspectRatio,
+          style: selectedStyle,
+          quality: selectedQuality,
+          count: imageCount
         })
       });
 
@@ -321,17 +457,25 @@ export function GenerateAIImageView({
       // Record successful image generation quota usage
       const newCount = monthlyImagesUsed + 1;
       setMonthlyImagesUsed(newCount);
-      try {
-        const monthKey = getMonthKey();
-        localStorage.setItem(`dmm_gemini_monthly_images_${monthKey}`, String(newCount));
-        window.dispatchEvent(new Event('dmm-image-quota-updated'));
-      } catch {}
+      setCycleAiUsageLocal('gemini-images', newCount);
+      void consumeAiQuotaWithBackend('gemini-images', 1).then((res) => {
+        if (res?.status) {
+          setMonthlyImagesUsed(res.status.aiImagesUsed);
+        }
+      }).catch(() => {});
+
+      const cleanBase64 = data.imageBase64 ? data.imageBase64.replace(/^data:image\/[a-zA-Z+]+;base64,/, '') : undefined;
+      const mime = data.mimeType || 'image/png';
+      const formattedUrl = data.imageUrl || formatBase64DataUrl(cleanBase64, mime);
 
       const newItem: GeneratedPhotoItem = {
         id: `img-${Date.now()}`,
-        imageUrl: data.imageUrl,
-        imageBase64: data.imageBase64,
+        imageUrl: formattedUrl,
+        imageBase64: cleanBase64,
+        mimeType: mime,
         prompt: data.prompt || trimmed,
+        style: data.style || selectedStyle,
+        quality: data.quality || selectedQuality,
         modelUsed: data.modelUsed || selectedModel,
         aspectRatio: data.aspectRatio || selectedAspectRatio,
         createdAt: new Date().toLocaleDateString('en-US', {
@@ -344,8 +488,7 @@ export function GenerateAIImageView({
       };
 
       setLatestGenerated(newItem);
-      setMyPhotos((prev) => [newItem, ...prev]);
-      showToast('AI Image generated successfully and added to My Photo Grid!');
+      showToast('AI Image generated! Preview and click "Save Image" to keep it.');
     } catch (err: any) {
       console.error('Image Generation Error:', err);
       const msg = err.message || 'Something went wrong while generating the AI image.';
@@ -362,18 +505,146 @@ export function GenerateAIImageView({
           ? 'You have reached the maximum monthly image generation quota for your current tier. Upgrading your plan will immediately unlock higher monthly limits.'
           : isHighDemand
           ? 'The AI image rendering servers are temporarily experiencing high traffic. Please wait a moment and click "Try Again".'
-          : 'Check your prompt for any restricted words or try selecting a different aspect ratio or Gemini model.'
+          : 'Check your prompt for any restricted words or try selecting a different aspect ratio or style.'
       });
     } finally {
       setIsGenerating(false);
     }
   };
 
+  /**
+   * Save Image Action: Persist image record to Firestore
+   */
+  const handleSaveImage = async (item: GeneratedPhotoItem) => {
+    const uid = currentUser?.uid || auth.currentUser?.uid;
+    setIsSaving(true);
+    try {
+      const cleanBase64 = (item.imageBase64 || '').replace(/^data:image\/[a-zA-Z+]+;base64,/, '');
+      const byteLength = cleanBase64 ? (cleanBase64.length * 3) / 4 : 0;
+      let finalImageUrl = item.imageUrl;
+
+      // Optimize oversized base64 images via client-side helper before persisting
+      if (byteLength > 750 * 1024 && cleanBase64 && uid) {
+        try {
+          const mime = item.mimeType || 'image/png';
+          const byteCharacters = atob(cleanBase64);
+          const byteNumbers = new Array(byteCharacters.length);
+          for (let i = 0; i < byteCharacters.length; i++) {
+            byteNumbers[i] = byteCharacters.charCodeAt(i);
+          }
+          const byteArray = new Uint8Array(byteNumbers);
+          const blob = new Blob([byteArray], { type: mime });
+          const file = new File([blob], `ai-image-${Date.now()}.${mime.includes('png') ? 'png' : 'jpg'}`, { type: mime });
+
+          const uploadResult = await uploadMediaFileToStorage({
+            file,
+            userId: uid,
+            folder: 'ai_images'
+          });
+          finalImageUrl = uploadResult.url;
+        } catch (uploadErr) {
+          console.warn('Image optimization note:', uploadErr);
+        }
+      }
+
+      const docId = item.id.startsWith('img-') ? item.id : `img-${Date.now()}`;
+      const savedRecord: GeneratedPhotoItem = {
+        ...item,
+        id: docId,
+        imageUrl: finalImageUrl,
+        imageBase64: byteLength <= 750 * 1024 ? cleanBase64 : undefined,
+        userId: uid || 'local-guest'
+      };
+
+      // Save to Firestore if user is authenticated
+      if (uid) {
+        const docData: any = {
+          id: docId,
+          userId: uid,
+          prompt: item.prompt,
+          imageUrl: finalImageUrl,
+          mimeType: item.mimeType || 'image/png',
+          aspectRatio: item.aspectRatio || '1:1',
+          style: item.style || 'None',
+          quality: item.quality || 'Standard',
+          modelUsed: item.modelUsed,
+          createdAt: item.createdAt || new Date().toISOString(),
+          updatedAt: new Date().toISOString()
+        };
+        if (byteLength <= 750 * 1024 && cleanBase64) {
+          docData.imageBase64 = cleanBase64;
+        }
+        await setDoc(doc(db, 'users', uid, 'ai_images', docId), docData);
+      }
+
+      // Add to local state & saved IDs
+      setSavedIds((prev) => new Set(prev).add(item.id).add(docId));
+      setMyPhotos((prev) => [savedRecord, ...prev.filter((p) => p.id !== docId && p.id !== item.id)]);
+      showToast('Image saved successfully to My Photo Grid and cloud library!');
+    } catch (err: any) {
+      console.error('Save image error:', err);
+      // Still save locally if Firestore error
+      setMyPhotos((prev) => [item, ...prev.filter((p) => p.id !== item.id)]);
+      setSavedIds((prev) => new Set(prev).add(item.id));
+      showToast('Image saved to local grid!');
+    } finally {
+      setIsSaving(false);
+    }
+  };
+
+  /**
+   * Copy Image Action: Copies the actual image bitmap/Blob to the system clipboard
+   */
+  const handleCopyImage = async (item: GeneratedPhotoItem) => {
+    try {
+      const src = resolveImageSrc(item);
+      const res = await fetch(src);
+      const blob = await res.blob();
+
+      if (blob.type === 'image/png') {
+        await navigator.clipboard.write([
+          new ClipboardItem({ 'image/png': blob })
+        ]);
+      } else {
+        // Convert to PNG via canvas for maximum browser clipboard support
+        const img = new Image();
+        img.crossOrigin = 'anonymous';
+        img.src = src;
+        await new Promise((resolve, reject) => {
+          img.onload = resolve;
+          img.onerror = reject;
+        });
+        const canvas = document.createElement('canvas');
+        canvas.width = img.naturalWidth || 512;
+        canvas.height = img.naturalHeight || 512;
+        const ctx = canvas.getContext('2d');
+        ctx?.drawImage(img, 0, 0);
+        const pngBlob = await new Promise<Blob | null>((resolve) => canvas.toBlob(resolve, 'image/png'));
+        if (pngBlob) {
+          await navigator.clipboard.write([
+            new ClipboardItem({ 'image/png': pngBlob })
+          ]);
+        } else {
+          throw new Error('Canvas blob failed');
+        }
+      }
+
+      setCopiedImageId(item.id);
+      setTimeout(() => setCopiedImageId(null), 2000);
+      showToast('Image copied to clipboard!');
+    } catch (err) {
+      console.warn('Copy image blob failed, falling back to Base64 string:', err);
+      handleCopyBase64(item);
+    }
+  };
+
   const handleDownload = (photo: GeneratedPhotoItem) => {
     try {
+      const src = resolveImageSrc(photo);
       const link = document.createElement('a');
-      link.href = photo.imageUrl;
-      link.download = `ai-generated-${photo.id}.jpg`;
+      link.href = src;
+      const ext = (photo.mimeType || 'image/png').includes('webp') ? 'webp' : (photo.mimeType || '').includes('jpeg') || (photo.mimeType || '').includes('jpg') ? 'jpg' : (photo.mimeType || '').includes('svg') ? 'svg' : 'png';
+      link.download = `ai-generated-${photo.id}.${ext}`;
       document.body.appendChild(link);
       link.click();
       document.body.removeChild(link);
@@ -410,22 +681,41 @@ export function GenerateAIImageView({
       }
     }
     if (base64Str) {
-      navigator.clipboard.writeText(base64Str);
+      // Ensure clean format
+      const formatted = formatBase64DataUrl(base64Str, photo.mimeType || 'image/png');
+      navigator.clipboard.writeText(formatted);
       setCopiedBase64Id(photo.id);
       setTimeout(() => setCopiedBase64Id(null), 2000);
       showToast('Base64 image string copied to clipboard!');
     }
   };
 
-  const handleDeletePhoto = (id: string) => {
+  const handleDeletePhoto = async (id: string) => {
+    if (!window.confirm('Are you sure you want to remove this generated image?')) return;
+
     setMyPhotos((prev) => prev.filter((p) => p.id !== id));
+    setSavedIds((prev) => {
+      const next = new Set(prev);
+      next.delete(id);
+      return next;
+    });
+
     if (latestGenerated?.id === id) {
       setLatestGenerated(null);
     }
     if (lightboxPhoto?.id === id) {
       setLightboxPhoto(null);
     }
-    showToast('Photo removed from grid');
+
+    const uid = currentUser?.uid || auth.currentUser?.uid;
+    if (uid) {
+      try {
+        await deleteDoc(doc(db, 'users', uid, 'ai_images', id));
+      } catch (err) {
+        console.warn('Firestore delete note:', err);
+      }
+    }
+    showToast('Image removed');
   };
 
   const handleReusePrompt = (photo: GeneratedPhotoItem) => {
@@ -433,8 +723,14 @@ export function GenerateAIImageView({
     if (photo.aspectRatio) {
       setSelectedAspectRatio(photo.aspectRatio);
     }
+    if (photo.style) {
+      setSelectedStyle(photo.style);
+    }
+    if (photo.quality) {
+      setSelectedQuality(photo.quality);
+    }
     setActiveTab('generate');
-    showToast('Prompt loaded into generator!');
+    showToast('Prompt & settings loaded into generator!');
   };
 
   const filteredPhotos = myPhotos.filter((p) =>
@@ -443,6 +739,8 @@ export function GenerateAIImageView({
 
   const currentSelectedModelObj =
     GEMINI_IMAGE_MODELS.find((m) => m.id === selectedModel) || GEMINI_IMAGE_MODELS[0];
+
+  const isLatestSaved = latestGenerated ? savedIds.has(latestGenerated.id) : false;
 
   return (
     <div className="w-full max-w-6xl mx-auto space-y-4 sm:space-y-6 pb-12 px-1 sm:px-2 md:px-0">
@@ -467,14 +765,14 @@ export function GenerateAIImageView({
                 Generate AI Image
               </h1>
               <span className="px-2 py-0.5 rounded-full bg-amber-500 text-zinc-950 text-[9px] sm:text-[10px] font-black uppercase tracking-wider shadow-2xs">
-                Gemini 3.1
+                Base64 IMG
               </span>
               <span className="px-2 py-0.5 rounded-full bg-zinc-900 dark:bg-zinc-800 text-amber-400 border border-amber-500/30 text-[9px] sm:text-[10px] font-bold tracking-tight">
                 {activeQuotaTier} Plan
               </span>
             </div>
             <p className="text-xs sm:text-sm text-zinc-600 dark:text-zinc-400 mt-0.5">
-              Transform prompts into photorealistic artworks, infographics, and concept art
+              Generate images using AI and store or display as Base64-encoded images
             </p>
           </div>
         </div>
@@ -493,7 +791,7 @@ export function GenerateAIImageView({
               }`}
             >
               <Wand2 size={13} className="shrink-0" />
-              <span>Generate</span>
+              <span>Generate Studio</span>
             </button>
             <button
               type="button"
@@ -505,7 +803,7 @@ export function GenerateAIImageView({
               }`}
             >
               <Grid size={13} className="shrink-0" />
-              <span className="truncate">My Photo Grid</span>
+              <span className="truncate">Saved Gallery</span>
               <span className="px-1.5 py-0.2 rounded-full bg-zinc-900 text-white dark:bg-zinc-700 text-[10px] font-mono font-bold shrink-0">
                 {myPhotos.length}
               </span>
@@ -530,7 +828,7 @@ export function GenerateAIImageView({
               <div className="absolute right-0 top-full mt-2 w-80 max-w-[90vw] bg-white dark:bg-zinc-900 rounded-3xl border border-zinc-200 dark:border-zinc-800 shadow-2xl py-2 z-50 animate-in fade-in zoom-in-95">
                 <div className="px-4 py-2 border-b border-zinc-100 dark:border-zinc-800 mb-1">
                   <span className="text-[10px] font-black uppercase tracking-widest text-zinc-400 dark:text-zinc-500">
-                    Gemini Image Models
+                    Gemini Image Generation Models
                   </span>
                 </div>
                 {GEMINI_IMAGE_MODELS.map((m) => (
@@ -539,6 +837,11 @@ export function GenerateAIImageView({
                     type="button"
                     onClick={() => {
                       setSelectedModel(m.id);
+                      if (m.id === 'gemini-nano-banana-2.1') {
+                        setSelectedQuality('High');
+                      } else {
+                        setSelectedQuality('Standard');
+                      }
                       setIsModelDropdownOpen(false);
                     }}
                     className={`w-full px-4 py-2.5 text-left flex items-start justify-between gap-2 hover:bg-zinc-50 dark:hover:bg-zinc-800 transition-colors cursor-pointer ${
@@ -569,7 +872,7 @@ export function GenerateAIImageView({
         </div>
       </div>
 
-      {/* Error Alert - Mobile & Tablet Responsive */}
+      {/* Error Alert */}
       {errorMessage && (
         <div className="p-3.5 sm:p-4 rounded-2xl bg-rose-50 dark:bg-rose-950/40 border border-rose-200 dark:border-rose-900/60 text-rose-800 dark:text-rose-300 text-xs flex flex-col sm:flex-row sm:items-center justify-between gap-3 shadow-xs">
           <div className="flex items-center gap-2">
@@ -592,7 +895,7 @@ export function GenerateAIImageView({
       {/* TAB 1: GENERATE AI IMAGE */}
       {activeTab === 'generate' && (
         <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 sm:gap-6 items-start">
-          {/* Left Column: Generator Form & Controls */}
+          {/* Left Column: Generator Form & Configurable Settings */}
           <div className="lg:col-span-7 space-y-4 sm:space-y-5">
             <div className="bg-white dark:bg-zinc-900/90 rounded-3xl border border-zinc-200/90 dark:border-zinc-800 p-4 sm:p-6 shadow-xl space-y-5">
               {/* Monthly Images Quota Status Bar */}
@@ -646,101 +949,211 @@ export function GenerateAIImageView({
 
               {/* Form Prompt Input */}
               <form onSubmit={handleGenerateImage} className="space-y-4">
+                {/* 1. Prompt Input with Clear Button */}
                 <div className="space-y-2">
                   <div className="flex items-center justify-between">
                     <label htmlFor="image-prompt-input" className="text-xs font-black text-zinc-900 dark:text-zinc-100 flex items-center gap-1.5">
                       <Sparkles size={14} className="text-amber-500" />
-                      <span>Image Description Prompt</span>
+                      <span>Text Prompt</span>
                     </label>
-                    <span className="text-[10px] text-zinc-400 dark:text-zinc-500 font-mono">
-                      {promptInput.length} chars
-                    </span>
-                  </div>
-
-                  <textarea
-                    id="image-prompt-input"
-                    value={promptInput}
-                    onChange={(e) => setPromptInput(e.target.value)}
-                    disabled={isImageQuotaExceeded}
-                    placeholder={
-                      isImageQuotaExceeded
-                        ? `Monthly AI image quota reached (${imageQuotaLimit}/${imageQuotaLimit}). Upgrade your plan to generate more images...`
-                        : "Describe the image in rich detail (subject, environment, lighting, artistic style, camera angle, mood)..."
-                    }
-                    rows={4}
-                    className={`w-full px-4 py-3.5 text-xs sm:text-sm rounded-2xl focus:outline-hidden focus:ring-2 focus:ring-amber-500 placeholder:text-zinc-400 resize-none transition-all leading-relaxed ${
-                      isImageQuotaExceeded
-                        ? 'bg-zinc-100 dark:bg-zinc-800/40 border border-rose-300 dark:border-rose-900/60 text-zinc-400 cursor-not-allowed'
-                        : 'bg-zinc-50 dark:bg-zinc-800 border border-zinc-200 dark:border-zinc-700 text-zinc-900 dark:text-zinc-100 focus:bg-white dark:focus:bg-zinc-900'
-                    }`}
-                  />
-                </div>
-
-                {/* Aspect Ratio Selector */}
-                <div className="space-y-2">
-                  <label className="text-xs font-bold text-zinc-700 dark:text-zinc-300 flex items-center gap-1.5">
-                    <Sliders size={13} className="text-amber-500" />
-                    <span>Aspect Ratio</span>
-                  </label>
-                  <div className="grid grid-cols-2 xs:grid-cols-3 sm:grid-cols-5 gap-1.5 sm:gap-2">
-                    {ASPECT_RATIOS.map((ratio) => {
-                      const isSelected = selectedAspectRatio === ratio.id;
-                      return (
+                    <div className="flex items-center gap-2">
+                      {promptInput && (
                         <button
-                          key={ratio.id}
                           type="button"
-                          onClick={() => setSelectedAspectRatio(ratio.id)}
-                          className={`p-2.5 sm:p-2 rounded-xl sm:rounded-2xl border text-center transition-all cursor-pointer min-h-[46px] flex flex-col items-center justify-center touch-manipulation active:scale-95 ${
-                            isSelected
-                              ? 'bg-amber-500 text-zinc-950 border-amber-500 font-black shadow-xs ring-2 ring-amber-500/20'
-                              : 'bg-zinc-50 dark:bg-zinc-800/60 border-zinc-200 dark:border-zinc-700/80 text-zinc-700 dark:text-zinc-300 hover:border-amber-400 font-semibold text-xs'
-                          }`}
+                          onClick={handleClearPrompt}
+                          className="text-[11px] font-bold text-zinc-500 hover:text-rose-600 dark:text-zinc-400 dark:hover:text-rose-400 transition-colors flex items-center gap-1 cursor-pointer"
                         >
-                          <div className="text-xs font-bold">{ratio.id}</div>
-                          <div className="text-[9px] opacity-80 truncate">{ratio.label.split(' ')[1] || ''}</div>
+                          <X size={12} />
+                          <span>Clear Prompt</span>
                         </button>
-                      );
-                    })}
+                      )}
+                      <span className="text-[10px] text-zinc-400 dark:text-zinc-500 font-mono">
+                        {promptInput.length} chars
+                      </span>
+                    </div>
+                  </div>
+
+                  <div className="relative">
+                    <textarea
+                      id="image-prompt-input"
+                      value={promptInput}
+                      onChange={(e) => setPromptInput(e.target.value)}
+                      disabled={isImageQuotaExceeded || isGenerating}
+                      placeholder="Describe the image you want to generate..."
+                      rows={4}
+                      className={`w-full px-4 py-3.5 text-xs sm:text-sm rounded-2xl focus:outline-hidden focus:ring-2 focus:ring-amber-500 placeholder:text-zinc-400 resize-none transition-all leading-relaxed ${
+                        isImageQuotaExceeded
+                          ? 'bg-zinc-100 dark:bg-zinc-800/40 border border-rose-300 dark:border-rose-900/60 text-zinc-400 cursor-not-allowed'
+                          : 'bg-zinc-50 dark:bg-zinc-800 border border-zinc-200 dark:border-zinc-700 text-zinc-900 dark:text-zinc-100 focus:bg-white dark:focus:bg-zinc-900'
+                      }`}
+                    />
                   </div>
                 </div>
 
-                {/* GENERATE AI IMAGE BUTTON WITH QUOTA LIMITS - Mobile & Tablet Responsive */}
-                {isImageQuotaExceeded ? (
-                  <button
-                    type="button"
-                    onClick={onNavigateUpgrade}
-                    className="w-full py-3.5 sm:py-4 px-3 bg-gradient-to-r from-rose-500 via-amber-600 to-orange-500 hover:from-rose-400 hover:to-orange-400 text-white font-black text-xs sm:text-sm rounded-2xl flex flex-wrap sm:flex-nowrap items-center justify-center gap-2 shadow-lg active:scale-98 transition-all cursor-pointer min-h-[48px] sm:min-h-[52px] touch-manipulation"
-                    title="Monthly image quota limit reached. Click to Upgrade plan"
-                  >
-                    <Lock size={16} className="stroke-[2.5] shrink-0" />
-                    <span className="truncate">Upgrade Plan to Generate More Images</span>
-                    <span className="px-2 py-0.5 rounded-lg bg-black/25 text-[10px] sm:text-[11px] font-mono font-black border border-white/20 shrink-0">
-                      0/{imageQuotaLimit} left
-                    </span>
-                  </button>
-                ) : (
-                  <button
-                    type="submit"
-                    disabled={!promptInput.trim() || isGenerating}
-                    className="w-full py-3.5 sm:py-4 px-3 bg-gradient-to-r from-amber-500 via-amber-600 to-orange-500 hover:from-amber-400 hover:to-orange-400 disabled:opacity-40 text-zinc-950 font-black text-xs sm:text-sm rounded-2xl flex items-center justify-center gap-2 shadow-lg shadow-amber-500/20 active:scale-98 transition-all cursor-pointer disabled:cursor-not-allowed min-h-[48px] sm:min-h-[52px] touch-manipulation"
-                    title={`Generate AI Image (${isUnlimited ? 'Unlimited' : `${remainingImages}/${imageQuotaLimit} Image Tokens remaining this month`})`}
-                  >
-                    {isGenerating ? (
-                      <>
-                        <Loader2 size={18} className="animate-spin shrink-0" />
-                        <span className="truncate">Generating with {currentSelectedModelObj.name.split('(')[0].trim()}...</span>
-                      </>
-                    ) : (
-                      <>
-                        <Wand2 size={18} className="stroke-[2.5] shrink-0" />
-                        <span>Generate AI Image</span>
-                        <span className="px-2 py-0.5 rounded-lg bg-zinc-950/20 text-[10px] sm:text-[11px] font-mono font-black text-zinc-950 border border-zinc-950/15 shrink-0">
-                          {isUnlimited ? '∞' : `${remainingImages}/${imageQuotaLimit} Tokens`}
-                        </span>
-                      </>
-                    )}
-                  </button>
-                )}
+                {/* 2. Image Generation Settings: Aspect Ratio, Style, Quality, Count */}
+                <div className="space-y-3.5 pt-1">
+                  {/* Aspect Ratio Selector */}
+                  <div className="space-y-1.5">
+                    <div className="flex items-center justify-between">
+                      <label className="text-xs font-bold text-zinc-700 dark:text-zinc-300 flex items-center gap-1.5">
+                        <Sliders size={13} className="text-amber-500" />
+                        <span>Aspect Ratio</span>
+                      </label>
+                      <span className="text-[10px] font-mono text-zinc-400">
+                        {selectedAspectRatio} ({ASPECT_RATIOS.find((r) => r.id === selectedAspectRatio)?.name})
+                      </span>
+                    </div>
+                    <div className="grid grid-cols-5 gap-1.5 sm:gap-2">
+                      {ASPECT_RATIOS.map((ratio) => {
+                        const isSelected = selectedAspectRatio === ratio.id;
+                        return (
+                          <button
+                            key={ratio.id}
+                            type="button"
+                            onClick={() => setSelectedAspectRatio(ratio.id)}
+                            className={`p-2 rounded-xl border text-center transition-all cursor-pointer min-h-[46px] flex flex-col items-center justify-center touch-manipulation active:scale-95 ${
+                              isSelected
+                                ? 'bg-amber-500 text-zinc-950 border-amber-500 font-black shadow-xs ring-2 ring-amber-500/20'
+                                : 'bg-zinc-50 dark:bg-zinc-800/60 border-zinc-200 dark:border-zinc-700/80 text-zinc-700 dark:text-zinc-300 hover:border-amber-400 font-semibold text-xs'
+                            }`}
+                          >
+                            <span className="text-xs font-bold">{ratio.label}</span>
+                            <span className="text-[9px] opacity-80 truncate">{ratio.name}</span>
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
+
+                  {/* Image Style Selector */}
+                  <div className="space-y-1.5">
+                    <div className="flex items-center justify-between">
+                      <label className="text-xs font-bold text-zinc-700 dark:text-zinc-300 flex items-center gap-1.5">
+                        <Palette size={13} className="text-amber-500" />
+                        <span>Image Style</span>
+                      </label>
+                      <span className="text-[10px] font-semibold text-zinc-400">
+                        {IMAGE_STYLES.find((s) => s.id === selectedStyle)?.desc}
+                      </span>
+                    </div>
+                    <div className="grid grid-cols-2 sm:grid-cols-4 gap-1.5">
+                      {IMAGE_STYLES.map((style) => {
+                        const Icon = style.icon;
+                        const isSelected = selectedStyle === style.id;
+                        return (
+                          <button
+                            key={style.id}
+                            type="button"
+                            onClick={() => setSelectedStyle(style.id)}
+                            className={`px-2.5 py-2 rounded-xl border text-left transition-all cursor-pointer flex items-center gap-2 active:scale-95 ${
+                              isSelected
+                                ? 'bg-amber-500 text-zinc-950 border-amber-500 font-black shadow-xs'
+                                : 'bg-zinc-50 dark:bg-zinc-800/60 border-zinc-200 dark:border-zinc-700/80 text-zinc-700 dark:text-zinc-300 hover:border-amber-400 font-medium text-xs'
+                            }`}
+                          >
+                            <Icon size={13} className="shrink-0" />
+                            <span className="truncate">{style.label}</span>
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
+
+                  {/* Image Quality & Number of Images Grid */}
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 pt-1">
+                    {/* Quality Selector */}
+                    <div className="space-y-1.5">
+                      <label className="text-xs font-bold text-zinc-700 dark:text-zinc-300 flex items-center gap-1.5">
+                        <Settings2 size={13} className="text-amber-500" />
+                        <span>Image Quality</span>
+                      </label>
+                      <div className="grid grid-cols-2 gap-1.5">
+                        {IMAGE_QUALITIES.map((q) => {
+                          const isSelected = selectedQuality === q.id;
+                          return (
+                            <button
+                              key={q.id}
+                              type="button"
+                              onClick={() => setSelectedQuality(q.id as 'Standard' | 'High')}
+                              className={`p-2 rounded-xl border text-center transition-all cursor-pointer ${
+                                isSelected
+                                  ? 'bg-amber-500 text-zinc-950 border-amber-500 font-black shadow-xs'
+                                  : 'bg-zinc-50 dark:bg-zinc-800/60 border-zinc-200 dark:border-zinc-700/80 text-zinc-700 dark:text-zinc-300 hover:border-amber-400 font-semibold text-xs'
+                              }`}
+                            >
+                              <div className="text-xs font-bold">{q.label}</div>
+                              <div className="text-[9px] opacity-80">{q.id === 'Standard' ? 'Flash Lite' : 'Nano Banana 2.1'}</div>
+                            </button>
+                          );
+                        })}
+                      </div>
+                    </div>
+
+                    {/* Number of Images to Generate */}
+                    <div className="space-y-1.5">
+                      <label className="text-xs font-bold text-zinc-700 dark:text-zinc-300 flex items-center gap-1.5">
+                        <Layers size={13} className="text-amber-500" />
+                        <span>Images to Generate</span>
+                      </label>
+                      <div className="grid grid-cols-2 gap-1.5">
+                        {NUMBER_OF_IMAGES.map((n) => {
+                          const isSelected = imageCount === n.id;
+                          return (
+                            <button
+                              key={n.id}
+                              type="button"
+                              onClick={() => setImageCount(n.id)}
+                              className={`p-2 rounded-xl border text-center transition-all cursor-pointer ${
+                                isSelected
+                                  ? 'bg-amber-500 text-zinc-950 border-amber-500 font-black shadow-xs'
+                                  : 'bg-zinc-50 dark:bg-zinc-800/60 border-zinc-200 dark:border-zinc-700/80 text-zinc-700 dark:text-zinc-300 hover:border-amber-400 font-semibold text-xs'
+                              }`}
+                            >
+                              <div className="text-xs font-bold">{n.label}</div>
+                              <div className="text-[9px] opacity-80">{n.id === 1 ? 'Single output' : 'Model batch'}</div>
+                            </button>
+                          );
+                        })}
+                      </div>
+                    </div>
+                  </div>
+                </div>
+
+                {/* GENERATE IMAGE BUTTON */}
+                <div className="pt-2">
+                  {isImageQuotaExceeded ? (
+                    <button
+                      type="button"
+                      onClick={onNavigateUpgrade}
+                      className="w-full py-3.5 sm:py-4 px-3 bg-gradient-to-r from-rose-500 via-amber-600 to-orange-500 hover:from-rose-400 hover:to-orange-400 text-white font-black text-xs sm:text-sm rounded-2xl flex items-center justify-center gap-2 shadow-lg active:scale-98 transition-all cursor-pointer min-h-[48px] sm:min-h-[52px]"
+                      title="Monthly image quota limit reached. Click to Upgrade plan"
+                    >
+                      <Lock size={16} className="stroke-[2.5] shrink-0" />
+                      <span>Upgrade Plan to Generate More Images</span>
+                    </button>
+                  ) : (
+                    <button
+                      type="submit"
+                      disabled={!promptInput.trim() || isGenerating}
+                      className="w-full py-3.5 sm:py-4 px-3 bg-gradient-to-r from-amber-500 via-amber-600 to-orange-500 hover:from-amber-400 hover:to-orange-400 disabled:opacity-40 text-zinc-950 font-black text-xs sm:text-sm rounded-2xl flex items-center justify-center gap-2 shadow-lg shadow-amber-500/20 active:scale-98 transition-all cursor-pointer disabled:cursor-not-allowed min-h-[48px] sm:min-h-[52px]"
+                    >
+                      {isGenerating ? (
+                        <>
+                          <Loader2 size={18} className="animate-spin shrink-0" />
+                          <span>Generating Base64 Image with {currentSelectedModelObj.name.split('(')[0].trim()}...</span>
+                        </>
+                      ) : (
+                        <>
+                          <Wand2 size={18} className="stroke-[2.5] shrink-0" />
+                          <span>Generate Image</span>
+                          <span className="px-2 py-0.5 rounded-lg bg-zinc-950/20 text-[10px] sm:text-[11px] font-mono font-black text-zinc-950 border border-zinc-950/15">
+                            {isUnlimited ? '∞' : `${remainingImages}/${imageQuotaLimit} Tokens`}
+                          </span>
+                        </>
+                      )}
+                    </button>
+                  )}
+                </div>
               </form>
 
               {/* Sample Prompts Suggestion Bar */}
@@ -767,26 +1180,26 @@ export function GenerateAIImageView({
             </div>
           </div>
 
-          {/* Right Column: Active Result Preview Card */}
+          {/* Right Column: Generated Image Preview & Action Controls */}
           <div className="lg:col-span-5 space-y-4">
-            <div className="bg-white dark:bg-zinc-900/90 rounded-3xl border border-zinc-200/90 dark:border-zinc-800 p-4 sm:p-5 shadow-xl flex flex-col items-center justify-center min-h-[420px]">
+            <div className="bg-white dark:bg-zinc-900/90 rounded-3xl border border-zinc-200/90 dark:border-zinc-800 p-4 sm:p-5 shadow-xl flex flex-col items-center justify-center min-h-[440px]">
               {isGenerating ? (
-                <div className="py-16 flex flex-col items-center text-center space-y-4">
+                <div className="py-20 flex flex-col items-center text-center space-y-4">
                   <div className="w-16 h-16 rounded-3xl bg-amber-500/10 text-amber-500 flex items-center justify-center animate-pulse">
                     <Loader2 size={32} className="animate-spin" />
                   </div>
                   <div className="space-y-1">
                     <h4 className="text-sm font-black text-zinc-900 dark:text-zinc-50">
-                      Creating your masterpiece...
+                      Generating AI Image...
                     </h4>
                     <p className="text-xs text-zinc-500 dark:text-zinc-400 max-w-xs">
-                      {currentSelectedModelObj.name} is rendering high-fidelity visuals based on your prompt.
+                      {currentSelectedModelObj.name} is creating the visual artwork and converting to a Base64-encoded image.
                     </p>
                   </div>
                 </div>
               ) : latestGenerated ? (
                 <div className="w-full space-y-4">
-                  {/* Image Display Card */}
+                  {/* Generated Image Preview Card */}
                   <div className="relative rounded-2xl overflow-hidden border border-zinc-200 dark:border-zinc-800 bg-zinc-950 shadow-md group w-full flex items-center justify-center min-h-[260px] sm:min-h-[320px]">
                     <img
                       src={resolveImageSrc(latestGenerated)}
@@ -795,8 +1208,8 @@ export function GenerateAIImageView({
                       loading="eager"
                       onError={(e) => {
                         const target = e.target as HTMLImageElement;
-                        if (latestGenerated?.imageBase64 && !target.src.includes(latestGenerated.imageBase64.slice(0, 30))) {
-                          target.src = `data:image/png;base64,${latestGenerated.imageBase64}`;
+                        if (latestGenerated?.imageBase64) {
+                          target.src = formatBase64DataUrl(latestGenerated.imageBase64, latestGenerated.mimeType || 'image/png');
                         }
                       }}
                     />
@@ -806,9 +1219,14 @@ export function GenerateAIImageView({
                       <span className="px-2.5 py-1 rounded-lg bg-zinc-950/80 text-white text-[10px] font-mono font-bold backdrop-blur-md shadow-xs border border-white/10">
                         {latestGenerated.aspectRatio}
                       </span>
+                      {latestGenerated.style && latestGenerated.style !== 'None' && (
+                        <span className="px-2.5 py-1 rounded-lg bg-indigo-950/80 text-indigo-200 text-[10px] font-bold backdrop-blur-md shadow-xs border border-indigo-500/30">
+                          {latestGenerated.style}
+                        </span>
+                      )}
                       <span className="px-2.5 py-1 rounded-lg bg-amber-500/90 text-zinc-950 text-[10px] font-black backdrop-blur-md shadow-xs flex items-center gap-1">
                         <Sparkles size={11} />
-                        <span>AI Rendered</span>
+                        <span>Base64 IMG</span>
                       </span>
                     </div>
 
@@ -835,7 +1253,7 @@ export function GenerateAIImageView({
                     </div>
                   </div>
 
-                  {/* Prompt Display Card */}
+                  {/* Prompt Card */}
                   <div className="p-3.5 bg-zinc-50 dark:bg-zinc-800/60 rounded-2xl border border-zinc-200/80 dark:border-zinc-700/60 space-y-2">
                     <div className="flex items-center justify-between">
                       <div className="flex items-center gap-1.5 text-amber-600 dark:text-amber-400">
@@ -878,11 +1296,11 @@ export function GenerateAIImageView({
                     </p>
                     <div className="flex items-center justify-between text-[10px] text-zinc-400 pt-1.5 border-t border-zinc-200/60 dark:border-zinc-700/50">
                       <span className="font-semibold">{latestGenerated.modelUsed}</span>
-                      <span className="font-mono">{latestGenerated.aspectRatio}</span>
+                      <span className="font-mono">{latestGenerated.aspectRatio} &bull; {latestGenerated.quality || 'Standard'}</span>
                     </div>
                   </div>
 
-                  {/* Base64 Image Data Display Section */}
+                  {/* Base64 Encoded Image Data Drawer */}
                   <div className="p-3.5 bg-zinc-50 dark:bg-zinc-800/60 rounded-2xl border border-zinc-200/80 dark:border-zinc-700/60 space-y-2">
                     <div className="flex items-center justify-between">
                       <div className="flex items-center gap-1.5">
@@ -890,7 +1308,7 @@ export function GenerateAIImageView({
                           Base64 Image Data
                         </span>
                         <span className="px-1.5 py-0.5 rounded bg-zinc-200 dark:bg-zinc-700 text-zinc-600 dark:text-zinc-300 text-[9px] font-mono">
-                          {((latestGenerated.imageBase64 || latestGenerated.imageUrl).length / 1024).toFixed(1)} KB
+                          {latestGenerated.mimeType || 'image/png'} &bull; {((latestGenerated.imageBase64 || latestGenerated.imageUrl).length / 1024).toFixed(1)} KB
                         </span>
                       </div>
                       <button
@@ -916,7 +1334,7 @@ export function GenerateAIImageView({
                       <input
                         type="text"
                         readOnly
-                        value={latestGenerated.imageBase64 || latestGenerated.imageUrl}
+                        value={formatBase64DataUrl(latestGenerated.imageBase64, latestGenerated.mimeType) || latestGenerated.imageUrl}
                         onClick={() => handleCopyBase64(latestGenerated)}
                         className="w-full px-3 py-2 bg-white dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-700 rounded-xl text-[10px] font-mono text-zinc-600 dark:text-zinc-300 truncate cursor-pointer hover:border-amber-500 focus:outline-hidden transition-colors shadow-2xs"
                         title="Click to copy full Base64 image data URI"
@@ -924,51 +1342,99 @@ export function GenerateAIImageView({
                     </div>
                   </div>
 
-                  {/* Primary Action Buttons - Mobile & Tablet Responsive */}
-                  <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 pt-1">
-                    <button
-                      type="button"
-                      onClick={() => handleDownload(latestGenerated)}
-                      className="py-2.5 sm:py-2 px-3 rounded-xl bg-amber-500 hover:bg-amber-400 active:scale-95 text-zinc-950 text-xs font-black flex items-center justify-center gap-1.5 shadow-xs transition-all cursor-pointer min-h-[40px] touch-manipulation"
-                    >
-                      <Download size={14} className="shrink-0" />
-                      <span>Download</span>
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => handleCopyBase64(latestGenerated)}
-                      className="py-2.5 sm:py-2 px-3 rounded-xl bg-zinc-900 text-white dark:bg-zinc-100 dark:text-zinc-900 text-xs font-bold hover:opacity-90 active:scale-95 transition-all cursor-pointer flex items-center justify-center gap-1.5 shadow-xs min-h-[40px] touch-manipulation"
-                      title="Copy Base64 Data URI"
-                    >
-                      {copiedBase64Id === latestGenerated.id ? (
-                        <Check size={14} className="text-emerald-400 stroke-[3] shrink-0" />
-                      ) : (
-                        <Copy size={14} className="shrink-0" />
-                      )}
-                      <span>Base64</span>
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => setLightboxPhoto(latestGenerated)}
-                      className="py-2.5 sm:py-2 px-3 rounded-xl bg-zinc-100 dark:bg-zinc-800 text-zinc-700 dark:text-zinc-300 hover:text-zinc-900 dark:hover:text-white active:scale-95 transition-all cursor-pointer flex items-center justify-center gap-1.5 text-xs font-bold min-h-[40px] touch-manipulation"
-                      title="View Fullscreen Lightbox"
-                    >
-                      <Maximize2 size={14} className="shrink-0" />
-                      <span>Expand</span>
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => setActiveTab('grid')}
-                      className="py-2.5 sm:py-2 px-3 rounded-xl bg-zinc-100 dark:bg-zinc-800 text-zinc-700 dark:text-zinc-300 hover:text-zinc-900 dark:hover:text-white active:scale-95 transition-all cursor-pointer flex items-center justify-center gap-1.5 text-xs font-bold min-h-[40px] touch-manipulation"
-                      title="View All in My Photo Grid"
-                    >
-                      <Grid size={14} className="shrink-0" />
-                      <span>My Grid</span>
-                    </button>
+                  {/* 5. IMAGE ACTIONS (Generate Again, Download, Copy Image, Save Image, Delete) */}
+                  <div className="space-y-2 pt-1">
+                    <div className="grid grid-cols-2 sm:grid-cols-3 gap-2">
+                      {/* Generate Again */}
+                      <button
+                        type="button"
+                        onClick={() => handleGenerateImage()}
+                        disabled={isGenerating}
+                        className="py-2.5 px-3 rounded-xl bg-zinc-100 dark:bg-zinc-800 text-zinc-800 dark:text-zinc-200 hover:bg-zinc-200 dark:hover:bg-zinc-700 text-xs font-bold transition flex items-center justify-center gap-1.5 cursor-pointer shadow-2xs"
+                        title="Generate Again: Generate a new image using the current prompt"
+                      >
+                        <RefreshCw size={13} className={isGenerating ? 'animate-spin' : ''} />
+                        <span>Generate Again</span>
+                      </button>
+
+                      {/* Download */}
+                      <button
+                        type="button"
+                        onClick={() => handleDownload(latestGenerated)}
+                        className="py-2.5 px-3 rounded-xl bg-amber-500 hover:bg-amber-400 active:scale-95 text-zinc-950 text-xs font-black flex items-center justify-center gap-1.5 shadow-xs transition cursor-pointer"
+                        title="Download: Download in original format"
+                      >
+                        <Download size={13} />
+                        <span>Download</span>
+                      </button>
+
+                      {/* Copy Image */}
+                      <button
+                        type="button"
+                        onClick={() => handleCopyImage(latestGenerated)}
+                        className="py-2.5 px-3 rounded-xl bg-zinc-900 text-white dark:bg-zinc-100 dark:text-zinc-900 text-xs font-bold hover:opacity-90 active:scale-95 transition cursor-pointer flex items-center justify-center gap-1.5 shadow-xs"
+                        title="Copy Image: Copy the image bitmap to clipboard"
+                      >
+                        {copiedImageId === latestGenerated.id ? (
+                          <>
+                            <Check size={13} className="text-emerald-400 stroke-[3]" />
+                            <span className="text-emerald-400 font-bold">Copied!</span>
+                          </>
+                        ) : (
+                          <>
+                            <Copy size={13} />
+                            <span>Copy Image</span>
+                          </>
+                        )}
+                      </button>
+                    </div>
+
+                    <div className="grid grid-cols-2 gap-2">
+                      {/* Save Image Action */}
+                      <button
+                        type="button"
+                        onClick={() => handleSaveImage(latestGenerated)}
+                        disabled={isSaving}
+                        className={`py-2.5 px-3 rounded-xl text-xs font-black flex items-center justify-center gap-1.5 shadow-xs transition cursor-pointer ${
+                          isLatestSaved
+                            ? 'bg-emerald-50 dark:bg-emerald-950/40 text-emerald-700 dark:text-emerald-300 border border-emerald-200 dark:border-emerald-800'
+                            : 'bg-indigo-600 hover:bg-indigo-500 text-white active:scale-95'
+                        }`}
+                        title="Save Image: Save generated image to Firestore library"
+                      >
+                        {isSaving ? (
+                          <>
+                            <Loader2 size={13} className="animate-spin" />
+                            <span>Saving...</span>
+                          </>
+                        ) : isLatestSaved ? (
+                          <>
+                            <BookmarkCheck size={14} className="text-emerald-600 dark:text-emerald-400" />
+                            <span>Saved in Cloud</span>
+                          </>
+                        ) : (
+                          <>
+                            <Bookmark size={14} />
+                            <span>Save Image</span>
+                          </>
+                        )}
+                      </button>
+
+                      {/* Delete */}
+                      <button
+                        type="button"
+                        onClick={() => handleDeletePhoto(latestGenerated.id)}
+                        className="py-2.5 px-3 rounded-xl bg-rose-50 hover:bg-rose-100 dark:bg-rose-950/40 text-rose-600 dark:text-rose-300 border border-rose-200 dark:border-rose-900/50 text-xs font-bold transition flex items-center justify-center gap-1.5 cursor-pointer"
+                        title="Delete: Remove the generated image"
+                      >
+                        <Trash2 size={13} />
+                        <span>Delete</span>
+                      </button>
+                    </div>
                   </div>
                 </div>
               ) : (
-                <div className="py-16 text-center space-y-3">
+                <div className="py-20 text-center space-y-3">
                   <div className="w-16 h-16 rounded-3xl bg-zinc-100 dark:bg-zinc-800 text-zinc-400 flex items-center justify-center mx-auto">
                     <ImageIcon size={30} />
                   </div>
@@ -977,7 +1443,7 @@ export function GenerateAIImageView({
                       No Image Generated Yet
                     </h4>
                     <p className="text-xs text-zinc-500 dark:text-zinc-400 mt-1 max-w-xs mx-auto">
-                      Enter a prompt on the left and click Generate AI Image to create visual art.
+                      Enter a prompt on the left and click Generate Image to create visual art.
                     </p>
                   </div>
                 </div>
@@ -987,10 +1453,10 @@ export function GenerateAIImageView({
         </div>
       )}
 
-      {/* TAB 2: MY PHOTO GRID */}
+      {/* TAB 2: MY PHOTO GRID / SAVED GALLERY */}
       {activeTab === 'grid' && (
         <div className="space-y-3.5 sm:space-y-5 md:space-y-6">
-          {/* Header Controls for My Photo Grid - Mobile & Tablet Responsive */}
+          {/* Header Controls for Saved Gallery */}
           <div className="flex flex-col md:flex-row md:items-center justify-between gap-3 bg-white dark:bg-zinc-900 rounded-2xl sm:rounded-3xl p-3.5 sm:p-4 md:p-5 border border-zinc-200 dark:border-zinc-800 shadow-sm">
             <div className="flex items-center justify-between sm:justify-start gap-2.5">
               <div className="flex items-center gap-2">
@@ -999,26 +1465,26 @@ export function GenerateAIImageView({
                 </div>
                 <div>
                   <h2 className="text-sm sm:text-base font-black text-zinc-900 dark:text-zinc-50 leading-none">
-                    My Photo Grid
+                    Saved Image Gallery
                   </h2>
                   <span className="text-[10px] text-zinc-500 dark:text-zinc-400 font-medium">
-                    Saved AI Generations
+                    Stored in Firestore & Base64 Library
                   </span>
                 </div>
               </div>
               <span className="px-2.5 py-1 rounded-full bg-amber-100 dark:bg-amber-950/60 text-amber-800 dark:text-amber-300 text-[10px] sm:text-xs font-bold font-mono">
-                {myPhotos.length} {myPhotos.length === 1 ? 'Photo' : 'Photos'}
+                {myPhotos.length} {myPhotos.length === 1 ? 'Image' : 'Images'}
               </span>
             </div>
 
-            {/* Search & Actions Bar - Mobile & Tablet Responsive */}
+            {/* Search & Actions Bar */}
             <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2 w-full md:w-auto">
               <div className="relative flex-1 min-w-0 sm:min-w-[200px]">
                 <input
                   type="text"
                   value={gridSearch}
                   onChange={(e) => setGridSearch(e.target.value)}
-                  placeholder="Search prompts..."
+                  placeholder="Search saved prompts..."
                   className="w-full pl-3.5 pr-8 py-2 text-xs bg-zinc-50 dark:bg-zinc-800/80 border border-zinc-200 dark:border-zinc-700 rounded-xl focus:outline-hidden focus:ring-2 focus:ring-amber-500 text-zinc-900 dark:text-zinc-100 min-h-[38px]"
                 />
                 {gridSearch && (
@@ -1033,38 +1499,19 @@ export function GenerateAIImageView({
               </div>
 
               <div className="flex items-center gap-2 shrink-0">
-                {myPhotos.length > 0 && (
-                  <button
-                    type="button"
-                    onClick={() => {
-                      if (window.confirm('Are you sure you want to delete all photos in your grid?')) {
-                        setMyPhotos([]);
-                        setLatestGenerated(null);
-                        setLightboxPhoto(null);
-                        showToast('All photos removed from grid');
-                      }
-                    }}
-                    className="flex-1 sm:flex-initial justify-center px-3.5 py-2 bg-rose-50 hover:bg-rose-100 dark:bg-rose-950/50 dark:hover:bg-rose-900/60 text-rose-600 dark:text-rose-300 text-xs font-bold rounded-xl transition-all cursor-pointer flex items-center gap-1.5 border border-rose-200/80 dark:border-rose-900/50 active:scale-95 min-h-[38px] touch-manipulation shadow-2xs"
-                    title="Delete all photos in grid"
-                  >
-                    <Trash2 size={13} className="shrink-0" />
-                    <span>Clear Grid</span>
-                  </button>
-                )}
-
                 <button
                   type="button"
                   onClick={() => setActiveTab('generate')}
                   className="flex-1 sm:flex-initial justify-center px-4 py-2 bg-amber-500 text-zinc-950 text-xs font-black rounded-xl hover:bg-amber-400 transition-all cursor-pointer flex items-center gap-1.5 shadow-xs active:scale-95 min-h-[38px] touch-manipulation"
                 >
                   <Plus size={14} className="stroke-[3] shrink-0" />
-                  <span>New Image</span>
+                  <span>Generate New</span>
                 </button>
               </div>
             </div>
           </div>
 
-          {/* Photo Gallery Grid - Optimized for Mobile (1-2 cols), Tablet (2-3 cols), Desktop (4 cols) */}
+          {/* Photo Gallery Grid */}
           {filteredPhotos.length === 0 ? (
             <div className="py-16 sm:py-20 text-center bg-white dark:bg-zinc-900 rounded-3xl border border-dashed border-zinc-200 dark:border-zinc-800 p-6 space-y-4">
               <div className="w-14 h-14 sm:w-16 sm:h-16 rounded-3xl bg-amber-500/10 text-amber-500 flex items-center justify-center mx-auto">
@@ -1072,10 +1519,10 @@ export function GenerateAIImageView({
               </div>
               <div className="space-y-1">
                 <h3 className="text-sm sm:text-base font-bold text-zinc-900 dark:text-zinc-100">
-                  {gridSearch ? 'No matching photos found' : 'Your Photo Grid is empty'}
+                  {gridSearch ? 'No matching saved images found' : 'Your Image Gallery is empty'}
                 </h3>
                 <p className="text-xs text-zinc-500 dark:text-zinc-400 max-w-sm mx-auto">
-                  {gridSearch ? 'Try a different search keyword.' : 'Generate your first AI image and it will automatically be saved here.'}
+                  {gridSearch ? 'Try a different search keyword.' : 'Generate an AI image and click "Save Image" to keep it here permanently.'}
                 </p>
               </div>
               <button
@@ -1084,7 +1531,7 @@ export function GenerateAIImageView({
                 className="px-4 py-2 sm:px-5 sm:py-2.5 bg-amber-500 text-zinc-950 text-xs font-black rounded-xl hover:bg-amber-400 transition-all cursor-pointer inline-flex items-center gap-1.5 shadow-md"
               >
                 <Wand2 size={14} />
-                <span>Go to Generator</span>
+                <span>Open Generator</span>
               </button>
             </div>
           ) : (
@@ -1096,23 +1543,23 @@ export function GenerateAIImageView({
                 >
                   {/* Photo Container */}
                   <div
-                    className="relative aspect-square overflow-hidden bg-zinc-950 cursor-pointer"
+                    className="relative aspect-square overflow-hidden bg-zinc-950 cursor-pointer flex items-center justify-center"
                     onClick={() => setLightboxPhoto(photo)}
                   >
                     <img
                       src={resolveImageSrc(photo)}
                       alt={photo.prompt || 'Generated AI Image'}
-                      className="w-full h-full object-cover group-hover:scale-105 transition-transform duration-300"
+                      className="w-full h-full object-contain group-hover:scale-105 transition-transform duration-300"
                       loading="lazy"
                       onError={(e) => {
                         const target = e.target as HTMLImageElement;
-                        if (photo?.imageBase64 && !target.src.includes(photo.imageBase64.slice(0, 30))) {
-                          target.src = `data:image/png;base64,${photo.imageBase64}`;
+                        if (photo?.imageBase64) {
+                          target.src = formatBase64DataUrl(photo.imageBase64, photo.mimeType || 'image/png');
                         }
                       }}
                     />
 
-                    {/* Direct Visible Delete Image Icon Button (Top Right) - Mobile & Tablet Accessible */}
+                    {/* Delete Icon Button (Top Right) */}
                     <button
                       type="button"
                       onClick={(e) => {
@@ -1120,12 +1567,12 @@ export function GenerateAIImageView({
                         handleDeletePhoto(photo.id);
                       }}
                       className="absolute top-2 right-2 sm:top-2.5 sm:right-2.5 z-10 p-1.5 sm:p-2 rounded-xl bg-zinc-950/75 hover:bg-rose-600 text-white transition-all shadow-md backdrop-blur-xs cursor-pointer hover:scale-110 active:scale-95"
-                      title="Delete image from Photo Grid"
+                      title="Delete image"
                     >
                       <Trash2 size={13} className="stroke-[2.5]" />
                     </button>
 
-                    {/* Overlay Action Buttons (Desktop Hover) */}
+                    {/* Overlay Action Buttons */}
                     <div className="absolute inset-0 bg-zinc-950/50 opacity-0 group-hover:opacity-100 transition-opacity hidden md:flex items-center justify-center gap-1.5 p-2 pointer-events-none group-hover:pointer-events-auto">
                       <button
                         type="button"
@@ -1142,16 +1589,12 @@ export function GenerateAIImageView({
                         type="button"
                         onClick={(e) => {
                           e.stopPropagation();
-                          handleCopyBase64(photo);
+                          handleCopyImage(photo);
                         }}
                         className="p-2 rounded-xl bg-zinc-900 text-white font-bold hover:scale-110 transition-transform cursor-pointer shadow-lg"
-                        title="Copy Base64 Image String"
+                        title="Copy Image"
                       >
-                        {copiedBase64Id === photo.id ? (
-                          <Check size={14} className="text-emerald-400 stroke-[3]" />
-                        ) : (
-                          <Copy size={14} />
-                        )}
+                        <Copy size={14} />
                       </button>
                       <button
                         type="button"
@@ -1182,7 +1625,7 @@ export function GenerateAIImageView({
                     </div>
                   </div>
 
-                  {/* Caption & Metadata - Responsive Card Body */}
+                  {/* Caption & Metadata */}
                   <div className="p-3 sm:p-3.5 space-y-2 flex-1 flex flex-col justify-between">
                     <p
                       className="text-xs text-zinc-800 dark:text-zinc-200 line-clamp-2 leading-snug font-medium cursor-pointer hover:text-amber-600 dark:hover:text-amber-400 transition-colors"
@@ -1194,10 +1637,10 @@ export function GenerateAIImageView({
 
                     <div className="pt-2 border-t border-zinc-100 dark:border-zinc-800 flex items-center justify-between gap-1 text-[10px] text-zinc-400">
                       <span className="truncate max-w-[90px] sm:max-w-[110px] font-medium">
-                        {photo.modelUsed.split(' ')[0]}
+                        {photo.style && photo.style !== 'None' ? photo.style : photo.modelUsed.split(' ')[0]}
                       </span>
 
-                      {/* Touch-Friendly Action Toolbar on Mobile and Tablet */}
+                      {/* Touch-Friendly Action Toolbar */}
                       <div className="flex items-center gap-1 shrink-0">
                         <button
                           type="button"
@@ -1217,15 +1660,11 @@ export function GenerateAIImageView({
                         </button>
                         <button
                           type="button"
-                          onClick={() => handleCopyBase64(photo)}
+                          onClick={() => handleCopyImage(photo)}
                           className="p-2 sm:p-1.5 rounded-lg hover:bg-zinc-100 dark:hover:bg-zinc-800 text-zinc-500 hover:text-zinc-900 dark:hover:text-zinc-200 transition-colors cursor-pointer active:scale-95 min-w-[32px] min-h-[32px] flex items-center justify-center touch-manipulation"
-                          title="Copy Base64 String"
+                          title="Copy Image"
                         >
-                          {copiedBase64Id === photo.id ? (
-                            <Check size={13} className="text-emerald-500 stroke-[3]" />
-                          ) : (
-                            <Copy size={13} />
-                          )}
+                          <Copy size={13} />
                         </button>
                         <button
                           type="button"
@@ -1245,7 +1684,7 @@ export function GenerateAIImageView({
         </div>
       )}
 
-      {/* LIGHTBOX PREVIEW MODAL - Mobile & Tablet Responsive */}
+      {/* LIGHTBOX PREVIEW MODAL */}
       <AnimatePresence>
         {lightboxPhoto && (
           <div className="fixed inset-0 z-60 bg-zinc-950/85 backdrop-blur-md flex items-center justify-center p-2.5 sm:p-4 md:p-6 overflow-y-auto">
@@ -1283,7 +1722,7 @@ export function GenerateAIImageView({
                 </div>
               </div>
 
-              {/* Image Display - Responsive Scaling for Phone & Tablet */}
+              {/* Image Display */}
               <div className="bg-zinc-950 p-2 sm:p-4 flex items-center justify-center max-h-[40vh] sm:max-h-[50vh] md:max-h-[58vh] overflow-hidden">
                 <img
                   src={resolveImageSrc(lightboxPhoto)}
@@ -1291,8 +1730,8 @@ export function GenerateAIImageView({
                   className="max-h-[38vh] sm:max-h-[48vh] md:max-h-[55vh] max-w-full object-contain rounded-xl shadow-2xl"
                   onError={(e) => {
                     const target = e.target as HTMLImageElement;
-                    if (lightboxPhoto?.imageBase64 && !target.src.includes(lightboxPhoto.imageBase64.slice(0, 30))) {
-                      target.src = `data:image/png;base64,${lightboxPhoto.imageBase64}`;
+                    if (lightboxPhoto?.imageBase64) {
+                      target.src = formatBase64DataUrl(lightboxPhoto.imageBase64, lightboxPhoto.mimeType || 'image/png');
                     }
                   }}
                 />
@@ -1354,7 +1793,7 @@ export function GenerateAIImageView({
                         Base64 Image Data (Data URI)
                       </span>
                       <span className="px-1.5 py-0.5 rounded bg-zinc-200 dark:bg-zinc-700 text-zinc-600 dark:text-zinc-300 text-[9px] font-mono">
-                        {((lightboxPhoto.imageBase64 || lightboxPhoto.imageUrl).length / 1024).toFixed(1)} KB
+                        {lightboxPhoto.mimeType || 'image/png'} &bull; {((lightboxPhoto.imageBase64 || lightboxPhoto.imageUrl).length / 1024).toFixed(1)} KB
                       </span>
                     </div>
                     <button
@@ -1378,14 +1817,14 @@ export function GenerateAIImageView({
                   <input
                     type="text"
                     readOnly
-                    value={lightboxPhoto.imageBase64 || lightboxPhoto.imageUrl}
+                    value={formatBase64DataUrl(lightboxPhoto.imageBase64, lightboxPhoto.mimeType) || lightboxPhoto.imageUrl}
                     onClick={() => handleCopyBase64(lightboxPhoto)}
                     className="w-full px-3 py-2 bg-white dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-700 rounded-xl text-[10px] font-mono text-zinc-600 dark:text-zinc-300 truncate cursor-pointer hover:border-amber-500 focus:outline-hidden transition-colors shadow-2xs"
                     title="Click to copy full Base64 image data URI"
                   />
                 </div>
 
-                {/* Bottom Metadata & Mobile/Tablet Stacked Actions */}
+                {/* Bottom Metadata & Action Buttons */}
                 <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pt-3 border-t border-zinc-100 dark:border-zinc-800">
                   <div className="flex items-center gap-2 text-[11px] text-zinc-500">
                     <span>Aspect: {lightboxPhoto.aspectRatio}</span>
@@ -1405,23 +1844,19 @@ export function GenerateAIImageView({
                     </button>
                     <button
                       type="button"
-                      onClick={() => handleCopyBase64(lightboxPhoto)}
+                      onClick={() => handleCopyImage(lightboxPhoto)}
                       className="px-3.5 py-2.5 sm:py-2 rounded-xl bg-zinc-900 text-white dark:bg-zinc-100 dark:text-zinc-900 text-xs font-bold hover:opacity-90 transition-all cursor-pointer flex items-center justify-center gap-1.5 shadow-xs active:scale-95 min-h-[40px] touch-manipulation"
                     >
-                      {copiedBase64Id === lightboxPhoto.id ? (
-                        <Check size={13} className="text-emerald-400 stroke-[3] shrink-0" />
-                      ) : (
-                        <Copy size={13} className="shrink-0" />
-                      )}
-                      <span>Copy Base64</span>
+                      <Copy size={13} className="shrink-0" />
+                      <span>Copy Image</span>
                     </button>
                     <button
                       type="button"
-                      onClick={() => handleCopyPrompt(lightboxPhoto.id, lightboxPhoto.prompt)}
+                      onClick={() => handleCopyBase64(lightboxPhoto)}
                       className="px-3.5 py-2.5 sm:py-2 rounded-xl bg-zinc-100 dark:bg-zinc-800 text-zinc-800 dark:text-zinc-200 text-xs font-bold hover:bg-zinc-200 dark:hover:bg-zinc-700 transition-all cursor-pointer flex items-center justify-center gap-1.5 active:scale-95 min-h-[40px] touch-manipulation"
                     >
                       <Copy size={13} className="shrink-0" />
-                      <span>Copy Prompt</span>
+                      <span>Copy Base64</span>
                     </button>
                     <button
                       type="button"
@@ -1491,12 +1926,10 @@ export function GenerateAIImageView({
 
               {/* Modal Body */}
               <div className="px-5 sm:px-6 py-2 space-y-3.5">
-                {/* Error message detail box */}
                 <div className="p-3.5 rounded-2xl bg-rose-50/80 dark:bg-rose-950/30 border border-rose-200 dark:border-rose-900/50 text-rose-900 dark:text-rose-300 text-xs leading-relaxed font-medium">
                   {errorPopup.message}
                 </div>
 
-                {/* Helpful Suggestion */}
                 {errorPopup.suggestion && (
                   <div className="p-3 rounded-2xl bg-zinc-50 dark:bg-zinc-800/60 border border-zinc-200 dark:border-zinc-700/70 text-[11px] text-zinc-600 dark:text-zinc-300 flex items-start gap-2.5">
                     <Sparkles size={14} className="text-amber-500 shrink-0 mt-0.5" />
@@ -1505,7 +1938,7 @@ export function GenerateAIImageView({
                 )}
               </div>
 
-              {/* Modal Footer / Actions - Mobile & Tablet Responsive */}
+              {/* Modal Footer / Actions */}
               <div className="p-4 sm:p-6 pt-3 border-t border-zinc-100 dark:border-zinc-800 flex flex-col sm:flex-row items-stretch sm:items-center justify-end gap-2 sm:gap-2.5 bg-zinc-50/50 dark:bg-zinc-900/50 mt-2">
                 <button
                   type="button"

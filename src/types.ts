@@ -6,6 +6,8 @@ export type DashboardSection =
   | 'Replay'
   | 'Coding'
   | 'News'
+  | 'Livestream'
+  | 'News RTMP'
   | 'Livestream News RTMP'
   | 'Music'
   | 'Movies'
@@ -55,7 +57,7 @@ export type DashboardSection =
   | 'Generate AI Image'
   | 'Games'
   | 'Timer'
-  | 'Download APK'
+  | 'Tags'
   | 'Terms of Service'
   | 'Privacy Policy';
 export type SubTab =
@@ -63,6 +65,7 @@ export type SubTab =
   | 'Showbiz News'
   | 'Photos'
   | 'Polls'
+  | 'Quiz'
   | 'Quizzes'
   | 'Shorts'
   | 'Products'
@@ -92,6 +95,8 @@ export interface UserProfile {
   username?: string;
   email?: string;
   photoURL?: string;
+  role?: 'admin' | 'editor' | 'viewer';
+  isAdmin?: boolean;
   quota?: number;
   language?: string;
   createdAt?: any;
@@ -185,11 +190,16 @@ export interface CollaborationInvite {
 export interface VideoItem {
   id?: string;
   videoUrl: string;
+  coverPhoto?: string;
   title: string;
   document: string;
   tags?: string[];
+  customLabels?: string[];
   section?: DashboardSection;
   visibility?: string;
+  publicationStatus?: 'Published' | 'Draft';
+  publishDate?: string;
+  publishTime?: string;
   pageLocation?: string;
   eventLocation?: string;
   collaborators?: CollaboratorItem[];
@@ -205,8 +215,12 @@ export interface ShowbizNewsItem {
   title: string;
   document: string;
   tags?: string[];
+  customLabels?: string[];
   section?: DashboardSection;
   visibility?: string;
+  publicationStatus?: 'Published' | 'Draft';
+  publishDate?: string;
+  publishTime?: string;
   pageLocation?: string;
   eventLocation?: string;
   collaborators?: CollaboratorItem[];
@@ -221,7 +235,13 @@ export interface ShortItem {
   videoUrl: string;
   title: string;
   description: string;
+  document?: string;
   tags?: string[];
+  customLabels?: string[];
+  visibility?: string;
+  publicationStatus?: 'Published' | 'Draft';
+  publishDate?: string;
+  publishTime?: string;
   pageLocation?: string;
   eventLocation?: string;
   section?: DashboardSection;
@@ -237,10 +257,20 @@ export interface ProductItem {
   photo: string;
   title: string;
   description: string;
+  document?: string;
   pricing: string;
+  price?: number;
+  originalPrice?: number;
+  discount?: string;
+  currency?: string;
+  stockStatus?: 'In Stock' | 'Low Stock' | 'Out of Stock' | 'Pre-Order';
   tag?: string;
   tags?: string[];
+  customLabels?: string[];
   visibility?: string;
+  publicationStatus?: 'Published' | 'Draft';
+  publishDate?: string;
+  publishTime?: string;
   pageLocation?: string;
   eventLocation?: string;
   section?: DashboardSection;
@@ -298,9 +328,13 @@ export interface PhotoItem {
   title: string;
   document: string;
   tags?: string[];
+  customLabels?: string[];
   otherPhoto: (OtherPhotoItem | string)[];
   section?: DashboardSection;
   visibility?: string;
+  publicationStatus?: 'Published' | 'Draft';
+  publishDate?: string;
+  publishTime?: string;
   pageLocation?: string;
   eventLocation?: string;
   collaborators?: CollaboratorItem[];
@@ -312,6 +346,16 @@ export interface PhotoItem {
 
 export interface PollData {
   question: string;
+  imageUrl?: string;
+  selectedOptionIndex?: number;
+  options: { id: string; text: string; votes?: number }[];
+}
+
+export interface PollQuestionItem {
+  id: string;
+  imageUrl?: string;
+  question: string;
+  selectedOptionIndex?: number;
   options: { id: string; text: string; votes?: number }[];
 }
 
@@ -321,9 +365,14 @@ export interface PollItem {
   title: string;
   document: string;
   tags?: string[];
+  customLabels?: string[];
   poll: PollData;
+  pollQuestions?: PollQuestionItem[];
   section?: DashboardSection;
   visibility?: string;
+  publicationStatus?: 'Published' | 'Draft';
+  publishDate?: string;
+  publishTime?: string;
   pageLocation?: string;
   eventLocation?: string;
   collaborators?: CollaboratorItem[];
@@ -335,6 +384,7 @@ export interface PollItem {
 
 export interface QuizQuestion {
   id: string;
+  imageUrl?: string;
   question: string;
   options: string[];
   correctIndex: number;
@@ -351,9 +401,13 @@ export interface QuizItem {
   title: string;
   document: string;
   tags?: string[];
+  customLabels?: string[];
   quiz: QuizData;
   section?: DashboardSection;
   visibility?: string;
+  publicationStatus?: 'Published' | 'Draft';
+  publishDate?: string;
+  publishTime?: string;
   pageLocation?: string;
   eventLocation?: string;
   collaborators?: CollaboratorItem[];

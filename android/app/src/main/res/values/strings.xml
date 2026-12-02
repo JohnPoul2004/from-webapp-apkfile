@@ -1,7 +1,0 @@
-<?xml version='1.0' encoding='utf-8'?>
-<resources>
-    <string name="app_name">DMM Media Studio</string>
-    <string name="title_activity_main">DMM Media Studio</string>
-    <string name="package_name">com.dmm.mediastudio</string>
-    <string name="custom_url_scheme">com.dmm.mediastudio</string>
-</resources>
