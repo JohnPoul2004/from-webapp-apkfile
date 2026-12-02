@@ -62,15 +62,15 @@ export const GetStartedTour: React.FC<GetStartedTourProps> = ({
     {
       id: 'navigation',
       title: 'Primary Dashboard Navigation',
-      subtitle: 'Seamlessly switch channels, pages, and tools',
+      subtitle: 'Seamlessly switch channels, feeds, and tools',
       description:
-        'Use the sidebar navigation on desktop (or top menu on mobile & tablet) to jump between primary sections: Home, Pages, Events, Entertainment, Replay, Coding, News, and Settings.',
+        'Use the sidebar navigation on desktop (or menu drawer on mobile & tablet) to jump between primary sections: Home, Entertainment, Replay, Coding, News, and Settings.',
       icon: Layers,
       targetLabel: 'Sidebar & Channel Hub',
       highlightTag: 'Navigation',
       tips: [
         'Explore Entertainment, Replay, Coding, and News channels',
-        'Manage Pages, Events, and member roles from dedicated managers',
+        'Use the top navigation tab bar to browse Videos, Shorts, Showbiz News, Photos, Polls, Quiz, and Products',
         'Review resource limits anytime to stay ahead of tier capacity'
       ],
       accentColor: 'from-amber-500/25 to-orange-500/25 text-amber-600 dark:text-amber-400'
@@ -78,11 +78,11 @@ export const GetStartedTour: React.FC<GetStartedTourProps> = ({
     {
       id: 'subtabs',
       title: 'Content Category Tabs',
-      subtitle: 'Media, Articles, Galleries, Polls, and Quizzes',
+      subtitle: 'Media, Articles, Galleries, Polls, Quiz, and Products',
       description:
-        'Inside any media channel, use the sub-tabs toolbar to filter between media formats. Each category features customized players, gallery viewers, and interactive feedback tools.',
+        'Use the horizontal navigation tab bar at the top of the workspace to switch between Videos, Shorts, Showbiz News, Photos, Polls, Quiz, and Products.',
       icon: Film,
-      targetLabel: 'Category Filter Bar',
+      targetLabel: 'Category Tab Bar',
       highlightTag: 'Media Formats',
       tips: [
         'Media: Supports YouTube, Vimeo, Dailymotion, and direct video files',

@@ -160,6 +160,7 @@ import MyCartModal from './components/MyCartModal';
 import MyOrdersModal from './components/MyOrdersModal';
 import FirestoreRulesModal from './components/FirestoreRulesModal';
 import CollaborationInvitesModal from './components/CollaborationInvitesModal';
+import PagesEventsManager from './components/PagesEventsManager';
 import { QuotaView } from './components/QuotaView';
 import { UpgradeView } from './components/UpgradeView';
 import { HelpView } from './components/HelpView';
@@ -185,7 +186,6 @@ import UpgradePlanButton from './components/UpgradePlanButton';
 import AddAccountModal from './components/AddAccountModal';
 import { getTagStyle } from './utils/tagHelper';
 import GetStartedTour from './components/GetStartedTour';
-import PagesEventsManager from './components/PagesEventsManager';
 import DeletionScheduled from './components/DeletionScheduled';
 import DeactivatedView from './components/DeactivatedView';
 import CommunityStandardsView from './components/CommunityStandardsView';
@@ -4043,7 +4043,7 @@ export default function App() {
   // Listen for items in current sub-tab from Firestore users/{uid}/{collection}
   useEffect(() => {
     setSelectedTagFilter(null);
-    if (!currentUser || activeSection === 'Home') {
+    if (!currentUser || activeSection === 'Home' || activeSection === 'Pages' || activeSection === 'Events') {
       setTabItems([]);
       setItemsError(null);
       setItemsLoading(false);
@@ -4863,48 +4863,50 @@ export default function App() {
             </div>
           )}
 
-          {/* Horizontal Text-Only Navigation Tab Section + Action Bar */}
+          {/* Top Navigation Tab Bar */}
           {showSubTabsAndButtons && (
-            <div id="section-subtabs-toolbar" className="relative z-30 w-full shrink-0">
-              <NavigationTabs
-                tabs={activeNavigationTabs}
-                activeTab={activeSubTab}
-                onSelectTab={handleSelectSubTab}
-                ariaLabel={`${activeSection} navigation tabs`}
-              />
+            <NavigationTabs
+              placement="top"
+              tabs={activeNavigationTabs}
+              activeTab={activeSubTab}
+              onSelectTab={handleSelectSubTab}
+              ariaLabel={`${activeSection} navigation tabs`}
+              className="relative z-30 shrink-0"
+            />
+          )}
 
-              {/* Secondary Context Strip: Section Context & Sync Status */}
-              {activeSection !== 'Solo Parent' && (
-                <div
-                  id="section-action-buttons"
-                  ref={actionButtonsRef}
-                  className="w-full bg-zinc-50/90 dark:bg-[#0F172A]/85 border-b border-[#E5E7EB] dark:border-[#374151] px-4 sm:px-6 lg:px-8 py-2 flex items-center justify-between gap-2.5"
-                >
-                  {/* Section Context & Sync Indicator */}
-                  <div className="flex items-center gap-2.5 min-w-0">
-                    <span className="text-xs sm:text-sm font-semibold text-[#111827] dark:text-[#F9FAFB] truncate">
-                      {activeSection}
+          {/* Secondary Context Strip: Section Context & Sync Status */}
+          {showSubTabsAndButtons && activeSection !== 'Solo Parent' && (
+            <div id="section-subtabs-toolbar" className="relative z-30 w-full shrink-0">
+              <div
+                id="section-action-buttons"
+                ref={actionButtonsRef}
+                className="w-full bg-zinc-50/90 dark:bg-[#0F172A]/85 border-b border-[#E5E7EB] dark:border-[#374151] px-4 sm:px-6 lg:px-8 py-2 flex items-center justify-between gap-2.5"
+              >
+                {/* Section Context & Sync Indicator */}
+                <div className="flex items-center gap-2.5 min-w-0">
+                  <span className="text-xs sm:text-sm font-semibold text-[#111827] dark:text-[#F9FAFB] truncate">
+                    {activeSection}
+                  </span>
+                  <span className="text-[#9CA3AF]" aria-hidden="true">/</span>
+                  <span className="text-xs sm:text-sm text-[#6B7280] dark:text-[#9CA3AF] truncate">
+                    {activeTabDisplayLabel}
+                  </span>
+                  {tabItems.some((i) => i.isLocalOnly) ? (
+                    <button
+                      type="button"
+                      onClick={() => setShowRulesModal(true)}
+                      className="text-[11px] font-medium text-amber-700 dark:text-amber-400 hover:underline cursor-pointer whitespace-nowrap ml-1"
+                    >
+                      Local Storage (Rules Pending)
+                    </button>
+                  ) : (
+                    <span className="hidden md:inline text-[11px] font-medium text-emerald-600 dark:text-emerald-400 whitespace-nowrap ml-1">
+                      Synced
                     </span>
-                    <span className="text-[#9CA3AF]" aria-hidden="true">/</span>
-                    <span className="text-xs sm:text-sm text-[#6B7280] dark:text-[#9CA3AF] truncate">
-                      {activeTabDisplayLabel}
-                    </span>
-                    {tabItems.some((i) => i.isLocalOnly) ? (
-                      <button
-                        type="button"
-                        onClick={() => setShowRulesModal(true)}
-                        className="text-[11px] font-medium text-amber-700 dark:text-amber-400 hover:underline cursor-pointer whitespace-nowrap ml-1"
-                      >
-                        Local Storage (Rules Pending)
-                      </button>
-                    ) : (
-                      <span className="hidden md:inline text-[11px] font-medium text-emerald-600 dark:text-emerald-400 whitespace-nowrap ml-1">
-                        Synced
-                      </span>
-                    )}
-                  </div>
+                  )}
                 </div>
-              )}
+              </div>
             </div>
           )}
 
@@ -4989,33 +4991,7 @@ export default function App() {
           })()}
 
           {/* Main Page Area */}
-          {['Pages', 'Events'].includes(activeSection) ? (
-            <div className="flex-1 w-full h-full min-h-0 overflow-hidden flex flex-col p-0">
-              {activeSection === 'Pages' && (
-                <PagesEventsManager
-                  type="Pages"
-                  currentUser={currentUser}
-                  currentUserProfile={currentUserProfile}
-                  quotaCounts={quotaCounts}
-                  activeTier={activeQuotaTier}
-                  onActionNotice={setActionNotice}
-                  onSelectTier={() => setActiveSection('Upgrade')}
-                />
-              )}
-              {activeSection === 'Events' && (
-                <PagesEventsManager
-                  type="Events"
-                  currentUser={currentUser}
-                  currentUserProfile={currentUserProfile}
-                  quotaCounts={quotaCounts}
-                  activeTier={activeQuotaTier}
-                  onActionNotice={setActionNotice}
-                  onSelectTier={() => setActiveSection('Upgrade')}
-                />
-              )}
-            </div>
-          ) : (
-            <div className="flex-1 p-3.5 sm:p-6 lg:p-8 flex items-center justify-center overflow-auto min-h-0">
+          <div className="flex-1 p-3.5 sm:p-6 lg:p-8 flex items-center justify-center overflow-auto min-h-0">
               {!showSubTabsAndButtons ? (
                 <div className="w-full h-full overflow-y-auto p-2 sm:p-4">
                 {activeSection === 'Home' && (
@@ -5040,24 +5016,6 @@ export default function App() {
                     }}
                     onOpenItem={(item: any, categoryKey: HomeCategoryKey) => {
                       if (!item) return;
-                      if (categoryKey === 'pages') {
-                        setSelectedItemDetail(null);
-                        const pageSlug = item.id || item.username || item.pageUsername || '';
-                        if (pageSlug) {
-                          window.history.replaceState(null, '', `${window.location.pathname}#page=${encodeURIComponent(pageSlug)}`);
-                        }
-                        setActiveSection('Pages');
-                        return;
-                      }
-                      if (categoryKey === 'events') {
-                        setSelectedItemDetail(null);
-                        const eventSlug = item.id || item.username || '';
-                        if (eventSlug) {
-                          window.history.replaceState(null, '', `${window.location.pathname}#event=${encodeURIComponent(eventSlug)}`);
-                        }
-                        setActiveSection('Events');
-                        return;
-                      }
 
                       const nonTabbedSections = [
                         'Home', 'Pages', 'Events', 'Archives', 'Quota', 'Upgrade', 'Settings',
@@ -5066,7 +5024,7 @@ export default function App() {
                         'Generate AI Image', 'Livestream News RTMP', 'Livestream', 'News RTMP',
                         'Games', 'Timer', 'Tags'
                       ];
-                      const subTabMap: Record<Exclude<HomeCategoryKey, 'pages' | 'events'>, SubTab> = {
+                      const subTabMap: Record<HomeCategoryKey, SubTab> = {
                         videos: 'Videos',
                         shorts: 'Shorts',
                         showbizNews: 'Showbiz News',
@@ -5098,6 +5056,23 @@ export default function App() {
                     }}
                     onOpenNotifications={() => setShowCollaborationInvitesModal(true)}
                     onOpenProfile={() => handleAccountDropdownAction('my-profile')}
+                  />
+                )}
+                {(activeSection === 'Pages' || activeSection === 'Events') && currentUser && (
+                  <PagesEventsManager
+                    type={activeSection}
+                    currentUser={currentUser}
+                    currentUserProfile={currentUserProfile}
+                    onActionNotice={(msg) => {
+                      setActionNotice(msg);
+                      setTimeout(() => setActionNotice(''), 3500);
+                    }}
+                    onSelectTier={() => setActiveSection('Upgrade')}
+                    userPages={allCategoriesItems.pages}
+                    userEvents={allCategoriesItems.events}
+                    onRefreshData={() => setHomeFeedRetryKey((k) => k + 1)}
+                    quotaCounts={quotaCounts}
+                    activeTier={activeQuotaTier}
                   />
                 )}
                 {activeSection === 'Quota' && (
@@ -5948,7 +5923,6 @@ export default function App() {
               </motion.div>
             )}
             </div>
-          )}
         </main>
 
         {/* Modal for Create / Edit (Video, Showbiz News, Photos, Polls, Quiz) */}

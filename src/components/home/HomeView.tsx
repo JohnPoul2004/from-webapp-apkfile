@@ -7,14 +7,12 @@ import {
   ChevronLeft,
   ChevronRight,
   Clock,
-  Calendar,
   User as UserIcon,
   X,
   RefreshCw,
   AlertCircle,
   Sparkles,
   Plus,
-  ExternalLink,
   Users,
   BarChart2
 } from 'lucide-react';
@@ -40,9 +38,7 @@ export type HomeCategoryKey =
   | 'photos'
   | 'polls'
   | 'quiz'
-  | 'products'
-  | 'pages'
-  | 'events';
+  | 'products';
 
 interface NormalizedHomeItem {
   uidKey: string;
@@ -106,7 +102,7 @@ const stripHtml = (input?: string): string => {
     .trim();
 };
 
-const isItemPubliclyPublished = (item: any, colKey: HomeCategoryKey): boolean => {
+const isItemPubliclyPublished = (item: any): boolean => {
   if (!item || typeof item !== 'object') return false;
   if (item.isDeleted === true || item.isArchived === true) return false;
 
@@ -114,26 +110,13 @@ const isItemPubliclyPublished = (item: any, colKey: HomeCategoryKey): boolean =>
   if (pubStatus === 'draft') return false;
 
   const vis = String(item.visibility || '').trim().toLowerCase();
-  if (colKey === 'pages') {
-    if (vis === 'unpublished' || vis === 'private') return false;
-    return true;
-  }
-  if (colKey === 'events') {
-    if (vis === 'private' || vis === 'unpublished') return false;
-    return true;
-  }
-
   if (vis === 'private' || vis === 'unlisted' || vis === 'unpublished') {
     return false;
   }
   return true;
 };
 
-const resolveItemDate = (item: any, colKey: HomeCategoryKey): Date | null => {
-  if (colKey === 'events') {
-    const startDt = combinePublishDateTime(item.startDate, item.startTime);
-    if (startDt) return startDt;
-  }
+const resolveItemDate = (item: any): Date | null => {
   const combined = combinePublishDateTime(item.publishDate, item.publishTime);
   if (combined) return combined;
 
@@ -235,9 +218,7 @@ const CATEGORY_MAP: Record<
   photos: { label: 'Photos', defaultSection: 'Entertainment', subTab: 'Photos', isVideoAction: false },
   polls: { label: 'Polls', defaultSection: 'Entertainment', subTab: 'Polls', isVideoAction: false },
   quiz: { label: 'Quizzes', defaultSection: 'Entertainment', subTab: 'Quizzes', isVideoAction: false },
-  products: { label: 'Products', defaultSection: 'Entertainment', subTab: 'Products', isVideoAction: false },
-  pages: { label: 'Pages', defaultSection: 'Pages', isVideoAction: false },
-  events: { label: 'Events', defaultSection: 'Events', isVideoAction: false }
+  products: { label: 'Products', defaultSection: 'Entertainment', subTab: 'Products', isVideoAction: false }
 };
 
 const SECTION_DEFAULT_FALLBACK_IMAGE = (label: string, title: string, id: string) =>
@@ -273,8 +254,7 @@ export const HomeView: React.FC<HomeViewProps> = ({
     photos: 4,
     polls: 4,
     quizzes: 4,
-    products: 4,
-    pagesEvents: 4
+    products: 4
   });
 
   const notifPopoverRef = useRef<HTMLDivElement>(null);
@@ -296,7 +276,7 @@ export const HomeView: React.FC<HomeViewProps> = ({
     currentUser?.email?.split('@')[0] ||
     'DMM Network Philippines';
 
-  // Normalize, filter published, deduplicate, and sort newest-first across all 9 collections
+  // Normalize, filter published, deduplicate, and sort newest-first across all 7 collections
   const normalizedByCol = useMemo(() => {
     const result: Record<HomeCategoryKey, NormalizedHomeItem[]> = {
       videos: [],
@@ -305,9 +285,7 @@ export const HomeView: React.FC<HomeViewProps> = ({
       photos: [],
       polls: [],
       quiz: [],
-      products: [],
-      pages: [],
-      events: []
+      products: []
     };
 
     const keys: HomeCategoryKey[] = [
@@ -317,9 +295,7 @@ export const HomeView: React.FC<HomeViewProps> = ({
       'photos',
       'polls',
       'quiz',
-      'products',
-      'pages',
-      'events'
+      'products'
     ];
 
     keys.forEach((colKey) => {
@@ -329,7 +305,7 @@ export const HomeView: React.FC<HomeViewProps> = ({
       const normalizedList: NormalizedHomeItem[] = [];
 
       rawList.forEach((item, idx) => {
-        if (!isItemPubliclyPublished(item, colKey)) return;
+        if (!isItemPubliclyPublished(item)) return;
         const itemId = String(item.id || `${colKey}-${idx}`).trim();
         const uidKey = `${colKey}:${itemId}`;
         if (seenIds.has(uidKey)) return;
@@ -353,21 +329,15 @@ export const HomeView: React.FC<HomeViewProps> = ({
             defaultAuthorName
         ).trim();
 
-        const publishedDate = resolveItemDate(item, colKey);
+        const publishedDate = resolveItemDate(item);
         const publishedText = publishedDate
           ? formatViewDateTime(publishedDate)
-          : colKey === 'events' && item.startDate
-            ? `${item.startDate}${item.startTime ? ` at ${item.startTime}` : ''}`
-            : 'Published recently';
+          : 'Published recently';
 
         const targetSection: DashboardSection =
-          colKey === 'pages'
-            ? 'Pages'
-            : colKey === 'events'
-              ? 'Events'
-              : item.section && !['Home', 'Pages', 'Events', 'Archives'].includes(item.section)
-                ? (item.section as DashboardSection)
-                : meta.defaultSection;
+          item.section && !['Home', 'Pages', 'Events', 'Archives'].includes(item.section)
+            ? (item.section as DashboardSection)
+            : meta.defaultSection;
 
         let metaExtra: string | undefined;
         if (colKey === 'polls') {
@@ -385,10 +355,6 @@ export const HomeView: React.FC<HomeViewProps> = ({
         } else if (colKey === 'photos') {
           const extraCount = Array.isArray(item.otherPhoto) ? item.otherPhoto.length : 0;
           if (extraCount > 0) metaExtra = `${extraCount + 1} photos`;
-        } else if (colKey === 'events' && item.eventLocation) {
-          metaExtra = item.eventLocation;
-        } else if (colKey === 'pages' && (item.pageUsername || item.username)) {
-          metaExtra = `@${String(item.pageUsername || item.username).replace(/^@/, '')}`;
         } else if (colKey === 'products' && item.stockStatus) {
           metaExtra = item.stockStatus;
         }
@@ -437,9 +403,7 @@ export const HomeView: React.FC<HomeViewProps> = ({
       'photos',
       'polls',
       'quiz',
-      'products',
-      'pages',
-      'events'
+      'products'
     ];
     const combined: NormalizedHomeItem[] = [];
     const seen = new Set<string>();
@@ -503,7 +467,7 @@ export const HomeView: React.FC<HomeViewProps> = ({
   const safeHeroIndex = heroCandidates.length > 0 ? heroIndex % heroCandidates.length : 0;
   const activeHero = heroCandidates[safeHeroIndex] || null;
 
-  // Partition videos into Featured Videos vs Latest Videos with ZERO duplicated content cards across Hero + all 9 sections
+  // Partition videos into Featured Videos vs Latest Videos with ZERO duplicated content cards across Hero + all content sections
   const {
     featuredVideos,
     latestVideos,
@@ -512,8 +476,7 @@ export const HomeView: React.FC<HomeViewProps> = ({
     featuredPhotos,
     communityPolls,
     interactiveQuizzes,
-    recommendedProducts,
-    pagesAndEvents
+    recommendedProducts
   } = useMemo(() => {
     const usedKeys = new Set<string>();
     if (activeHero) {
@@ -559,12 +522,6 @@ export const HomeView: React.FC<HomeViewProps> = ({
     const iQuizzes = normalizedByCol.quiz.filter((q) => !usedKeys.has(q.uidKey));
     const rProducts = normalizedByCol.products.filter((p) => !usedKeys.has(p.uidKey));
 
-    const mergedPagesEvents = [...normalizedByCol.pages, ...normalizedByCol.events].sort((a, b) => {
-      const ta = a.publishedDate ? a.publishedDate.getTime() : 0;
-      const tb = b.publishedDate ? b.publishedDate.getTime() : 0;
-      return tb - ta;
-    });
-
     return {
       featuredVideos: fVideos,
       latestVideos: lVideos,
@@ -573,8 +530,7 @@ export const HomeView: React.FC<HomeViewProps> = ({
       featuredPhotos: fPhotos,
       communityPolls: cPolls,
       interactiveQuizzes: iQuizzes,
-      recommendedProducts: rProducts,
-      pagesAndEvents: mergedPagesEvents
+      recommendedProducts: rProducts
     };
   }, [normalizedByCol, activeHero]);
 
@@ -593,14 +549,7 @@ export const HomeView: React.FC<HomeViewProps> = ({
     });
   }, [allPublishedItems, trimmedQuery]);
 
-  const upcomingEvents = useMemo(() => {
-    const now = Date.now();
-    return normalizedByCol.events
-      .filter((ev) => !ev.publishedDate || ev.publishedDate.getTime() >= now - 86400000)
-      .slice(0, 3);
-  }, [normalizedByCol.events]);
-
-  const totalNotificationCount = pendingCollabInvites.length + upcomingEvents.length;
+  const totalNotificationCount = pendingCollabInvites.length;
 
   const userInitials = useMemo(() => {
     const source = currentUserProfile?.fullName || currentUser?.displayName || currentUser?.email || 'DMM';
@@ -620,8 +569,7 @@ export const HomeView: React.FC<HomeViewProps> = ({
     title: string,
     subtitle: string,
     targetSection: DashboardSection,
-    targetSubTab?: SubTab,
-    extraLink?: { label: string; section: DashboardSection }
+    targetSubTab?: SubTab
   ) => (
     <div className="flex items-end justify-between gap-4 border-b border-zinc-200/80 dark:border-zinc-800/80 pb-3">
       <div className="min-w-0">
@@ -633,22 +581,12 @@ export const HomeView: React.FC<HomeViewProps> = ({
         </p>
       </div>
       <div className="flex items-center gap-4 shrink-0">
-        {extraLink && (
-          <button
-            type="button"
-            onClick={() => onNavigateSection(extraLink.section)}
-            className="text-xs sm:text-sm font-semibold text-zinc-600 hover:text-zinc-900 dark:text-zinc-400 dark:hover:text-zinc-100 inline-flex items-center gap-1 transition-colors cursor-pointer whitespace-nowrap"
-          >
-            <span>{extraLink.label}</span>
-            <ArrowRight size={14} />
-          </button>
-        )}
         <button
           type="button"
           onClick={() => onNavigateSection(targetSection, targetSubTab)}
           className="text-xs sm:text-sm font-semibold text-blue-600 hover:text-blue-700 dark:text-blue-400 dark:hover:text-blue-300 inline-flex items-center gap-1 transition-colors cursor-pointer whitespace-nowrap"
         >
-          <span>{extraLink ? 'View All Pages' : 'View All'}</span>
+          <span>View All</span>
           <ArrowRight size={14} />
         </button>
       </div>
@@ -938,25 +876,6 @@ export const HomeView: React.FC<HomeViewProps> = ({
                             </p>
                           </button>
                         ))}
-                        {upcomingEvents.map((ev) => (
-                          <button
-                            key={ev.uidKey}
-                            type="button"
-                            onClick={() => {
-                              setShowNotifPopover(false);
-                              onOpenItem(ev.rawItem, 'events');
-                            }}
-                            className="w-full text-left p-2.5 rounded-xl hover:bg-zinc-50 dark:hover:bg-zinc-800/70 border border-zinc-100 dark:border-zinc-800/80 transition-colors cursor-pointer"
-                          >
-                            <div className="flex items-center gap-2 text-xs font-bold text-zinc-900 dark:text-zinc-100">
-                              <Calendar size={13} className="text-emerald-600 dark:text-emerald-400 shrink-0" />
-                              <span className="truncate">{ev.title}</span>
-                            </div>
-                            <p className="text-[11px] text-zinc-500 dark:text-zinc-400 mt-0.5 truncate">
-                              Event · {ev.publishedText}
-                            </p>
-                          </button>
-                        ))}
                       </div>
                     )}
                   </div>
@@ -1229,7 +1148,7 @@ export const HomeView: React.FC<HomeViewProps> = ({
                     Welcome to DMM Network Philippines
                   </h1>
                   <p className="text-xs sm:text-sm text-zinc-500 dark:text-zinc-400">
-                    Your published Videos, Shorts, Showbiz News, Photos, Polls, Quizzes, Products, Pages, and Events will spotlight here as soon as they are published.
+                    Your published Videos, Shorts, Showbiz News, Photos, Polls, Quiz, and Products will spotlight here as soon as they are published.
                   </p>
                 </div>
                 <div className="flex flex-wrap items-center justify-center gap-2.5 pt-2">
@@ -1526,68 +1445,6 @@ export const HomeView: React.FC<HomeViewProps> = ({
                         className="px-5 py-2 rounded-xl border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-zinc-900 hover:bg-zinc-50 dark:hover:bg-zinc-800 text-xs font-bold text-zinc-700 dark:text-zinc-200 transition-colors cursor-pointer"
                       >
                         Load More Products
-                      </button>
-                    </div>
-                  )}
-                </>
-              )}
-            </section>
-
-            {/* 3.9 Pages and Events */}
-            <section className="space-y-4">
-              {renderSectionHeader(
-                'Pages and Events',
-                'Creator pages, shows, and upcoming public events',
-                'Pages',
-                undefined,
-                { label: 'View All Events', section: 'Events' }
-              )}
-              {isLoading &&
-              normalizedByCol.pages.length === 0 &&
-              normalizedByCol.events.length === 0 ? (
-                renderSkeletonGrid(4, 'grid-cols-1 sm:grid-cols-2 lg:grid-cols-4')
-              ) : pagesAndEvents.length === 0 ? (
-                <div className="rounded-2xl border border-dashed border-zinc-200 dark:border-zinc-800 bg-white/70 dark:bg-zinc-900/50 px-6 py-8 text-center">
-                  <p className="text-sm font-semibold text-zinc-700 dark:text-zinc-300">
-                    No published pages or events yet
-                  </p>
-                  <p className="text-xs text-zinc-500 dark:text-zinc-400 mt-1 max-w-md mx-auto">
-                    Published Pages and Public Events will appear here automatically.
-                  </p>
-                  <div className="mt-4 flex flex-wrap items-center justify-center gap-2.5">
-                    <button
-                      type="button"
-                      onClick={() => onNavigateSection('Pages')}
-                      className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl text-xs font-semibold bg-zinc-900 text-white hover:bg-zinc-800 dark:bg-zinc-100 dark:text-zinc-900 dark:hover:bg-white transition-colors cursor-pointer"
-                    >
-                      <ExternalLink size={13} />
-                      <span>Open Pages</span>
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => onNavigateSection('Events')}
-                      className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl text-xs font-semibold border border-zinc-200 dark:border-zinc-700 text-zinc-700 dark:text-zinc-200 hover:bg-zinc-50 dark:hover:bg-zinc-800 transition-colors cursor-pointer"
-                    >
-                      <Calendar size={13} />
-                      <span>Open Events</span>
-                    </button>
-                  </div>
-                </div>
-              ) : (
-                <>
-                  <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4 sm:gap-5">
-                    {pagesAndEvents
-                      .slice(0, visibleCounts.pagesEvents)
-                      .map((item) => renderMediaCard(item, 'aspect-video'))}
-                  </div>
-                  {pagesAndEvents.length > visibleCounts.pagesEvents && (
-                    <div className="flex justify-center pt-1">
-                      <button
-                        type="button"
-                        onClick={() => handleLoadMore('pagesEvents', 4)}
-                        className="px-5 py-2 rounded-xl border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-zinc-900 hover:bg-zinc-50 dark:hover:bg-zinc-800 text-xs font-bold text-zinc-700 dark:text-zinc-200 transition-colors cursor-pointer"
-                      >
-                        Load More Pages & Events
                       </button>
                     </div>
                   )}

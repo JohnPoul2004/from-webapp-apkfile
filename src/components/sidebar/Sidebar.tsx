@@ -1,8 +1,6 @@
 import React, { useMemo, useState } from 'react';
 import {
   House,
-  Files,
-  CalendarDays,
   Clapperboard,
   RotateCcw,
   Code2,
@@ -45,7 +43,9 @@ import {
   PanelLeftClose,
   PanelLeftOpen,
   X,
-  Tag
+  Tag,
+  Layers,
+  Calendar
 } from 'lucide-react';
 import { DashboardSection, QuotaTierName } from '../../types';
 import { SidebarAccountProfile } from './SidebarAccountProfile';
@@ -97,8 +97,8 @@ export const Sidebar: React.FC<SidebarProps> = ({
         heading: 'MAIN MENU',
         items: [
           { id: 'Home', label: 'Home', icon: House },
-          { id: 'Pages', label: 'Pages', icon: Files },
-          { id: 'Events', label: 'Events', icon: CalendarDays }
+          { id: 'Pages', label: 'Pages', icon: Layers },
+          { id: 'Events', label: 'Events', icon: Calendar }
         ]
       },
       {

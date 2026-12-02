@@ -4,8 +4,6 @@ import { X, FolderInput, Check, Loader2 } from 'lucide-react';
 import { DashboardSection } from '../types';
 
 const TARGET_SECTIONS: DashboardSection[] = [
-  'Pages',
-  'Events',
   'Entertainment',
   'Replay',
   'Coding',

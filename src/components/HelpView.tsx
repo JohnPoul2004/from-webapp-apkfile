@@ -10,7 +10,6 @@ import {
   Newspaper,
   Image as ImageIcon,
   ShoppingBag,
-  Layers,
   MessageSquare,
   Bell,
   ShieldCheck,
@@ -69,7 +68,7 @@ const POPULAR_HELP_TOPICS: HelpTopicCard[] = [
     targetSection: 'Home',
     actionLabel: 'Go to Home',
     steps: [
-      'Use the left sidebar (or mobile menu icon) to switch between Home, Pages, Events, and media categories.',
+      'Use the left sidebar (or mobile menu icon) to switch between Home and media categories.',
       'Use the top header Options menu to switch between Light Mode, Dark Mode, and compact sidebar layout.',
       'Open the Home section anytime to browse featured highlights, search content, and jump into category feeds.'
     ],
@@ -192,22 +191,6 @@ const POPULAR_HELP_TOPICS: HelpTopicCard[] = [
     ]
   },
   {
-    id: 'pages-events',
-    title: 'Pages and Events',
-    summary: 'Build hub pages and schedule public or private events with linked media.',
-    icon: Layers,
-    targetSection: 'Pages',
-    actionLabel: 'Open Pages',
-    steps: [
-      'Select Pages or Events directly from the left sidebar.',
-      'Create a Page with a title, @username handle, cover photo, and Page Location—or create an Event with start/end dates and Event Location.',
-      'When creating Videos, News, Photos, Polls, or Quizzes, link them to a Page or Event Location to aggregate them automatically.'
-    ],
-    tips: [
-      'Only Published Pages and Public Events appear in the Home section under Pages and Events.'
-    ]
-  },
-  {
     id: 'comments-reactions',
     title: 'Comments and Reactions',
     summary: 'Engage with audiences through comments, likes, reactions, and shares.',
@@ -319,14 +302,6 @@ const GENERAL_FAQS: FaqItem[] = [
     question: 'Which video URLs are supported for Videos and Shorts?',
     answer:
       'You can paste standard watch links, share links, or Shorts links from YouTube, Vimeo, Dailymotion, Facebook, Instagram, and Threads, as well as direct HTML5 video URLs.'
-  },
-  {
-    id: 'faq-pages-events-link',
-    topicId: 'pages-events',
-    category: 'Pages & Events',
-    question: 'How do I link my videos or news articles to a Page or Event?',
-    answer:
-      'When creating or editing a Video, Short, Showbiz News article, Photo album, Poll, Quiz, or Product, select your Page Location or Event Location from the form dropdown.'
   },
   {
     id: 'faq-collab-invites',

@@ -6,8 +6,6 @@ import {
   Image as ImageIcon,
   Vote,
   ShoppingBag,
-  Layers,
-  Calendar,
   Mail,
   ExternalLink,
   Copy,
@@ -71,20 +69,6 @@ const PLATFORM_FEATURES = [
       'Showcase merchandise and catalog listings with structured pricing, cart support, and order tracking.',
     icon: ShoppingBag,
     section: 'Entertainment' as DashboardSection
-  },
-  {
-    title: 'Pages & Creator Hubs',
-    description:
-      'Create dedicated pages and handles that automatically group linked videos, news, photos, and polls.',
-    icon: Layers,
-    section: 'Pages' as DashboardSection
-  },
-  {
-    title: 'Public Events & Tools',
-    description:
-      'Coordinate scheduled events alongside built-in TV schedules, weather updates, and community utilities.',
-    icon: Calendar,
-    section: 'Events' as DashboardSection
   }
 ];
 

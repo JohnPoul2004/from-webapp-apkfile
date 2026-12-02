@@ -11,6 +11,7 @@ interface NavigationTabsProps<T extends string = string> {
   onSelectTab: (tabId: T) => void;
   ariaLabel?: string;
   className?: string;
+  placement?: 'top' | 'bottom';
 }
 
 export function NavigationTabs<T extends string = string>({
@@ -18,7 +19,8 @@ export function NavigationTabs<T extends string = string>({
   activeTab,
   onSelectTab,
   ariaLabel = 'Section navigation tabs',
-  className = ''
+  className = '',
+  placement = 'top'
 }: NavigationTabsProps<T>) {
   const scrollContainerRef = useRef<HTMLDivElement | null>(null);
   const tabListRef = useRef<HTMLDivElement | null>(null);
@@ -141,12 +143,18 @@ export function NavigationTabs<T extends string = string>({
     }, 60);
   };
 
+  const isBottom = placement === 'bottom';
+
   return (
     <nav
       aria-label={ariaLabel}
-      className={`w-full bg-white dark:bg-[#0F172A]/95 border-b border-[#E5E7EB] dark:border-[#1E293B] transition-colors duration-200 ${className}`}
+      className={`w-full bg-white/95 dark:bg-[#0F172A]/95 backdrop-blur-md theme-chrome-transition transition-colors duration-200 ${
+        isBottom
+          ? 'border-t border-[#E5E7EB] dark:border-[#1E293B] shadow-[0_-2px_10px_rgba(15,23,42,0.04)] dark:shadow-[0_-4px_16px_rgba(2,6,23,0.35)]'
+          : 'border-b border-[#E5E7EB] dark:border-[#1E293B]'
+      } ${className}`}
     >
-      <div className="px-4 sm:px-6 lg:px-8">
+      <div className="px-3 sm:px-6 lg:px-8">
         <div
           ref={scrollContainerRef}
           id="section-subtabs-bar"
@@ -162,7 +170,7 @@ export function NavigationTabs<T extends string = string>({
             ref={tabListRef}
             role="tablist"
             aria-label={ariaLabel}
-            className="relative flex items-center gap-5 sm:gap-6 lg:gap-8 w-max min-w-full"
+            className="relative flex items-center justify-start sm:justify-between md:justify-center gap-4 sm:gap-5 lg:gap-7 w-max min-w-full"
           >
             {tabs.map((tab, index) => {
               const isActive = activeTab === tab.id;
@@ -184,10 +192,10 @@ export function NavigationTabs<T extends string = string>({
                     if (didDragRef.current) return;
                     onSelectTab(tab.id);
                   }}
-                  className={`relative bg-transparent hover:bg-transparent active:bg-transparent px-0.5 py-3 text-sm leading-none whitespace-nowrap shrink-0 cursor-pointer select-none transition-colors duration-200 ease-out focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#3B82F6]/70 focus-visible:ring-offset-2 focus-visible:ring-offset-white dark:focus-visible:ring-offset-[#0F172A] ${
+                  className={`relative bg-transparent hover:bg-transparent active:bg-transparent px-1.5 sm:px-2 min-h-[44px] py-2.5 text-[13px] sm:text-sm leading-none whitespace-nowrap shrink-0 cursor-pointer select-none inline-flex items-center justify-center transition-colors duration-200 ease-out focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#3B82F6]/70 focus-visible:ring-offset-2 focus-visible:ring-offset-white dark:focus-visible:ring-offset-[#0F172A] ${
                     isActive
-                      ? 'font-semibold text-[#0F172A] dark:text-[#F8FAFC]'
-                      : 'font-medium text-[#64748B] dark:text-[#94A3B8] hover:text-[#1E293B] dark:hover:text-[#E2E8F0]'
+                      ? 'font-semibold text-[#2563EB] dark:text-[#60A5FA]'
+                      : 'font-medium text-[#64748B] dark:text-[#94A3B8] hover:text-[#0F172A] dark:hover:text-[#F8FAFC]'
                   }`}
                 >
                   {tab.label}
@@ -195,10 +203,12 @@ export function NavigationTabs<T extends string = string>({
               );
             })}
 
-            {/* Thin Sliding Bottom Active Indicator (300ms) */}
+            {/* Thin Sliding Active Indicator (300ms) */}
             <span
               aria-hidden="true"
-              className="pointer-events-none absolute bottom-0 left-0 h-[2px] bg-[#2563EB] dark:bg-[#3B82F6] transition-[transform,width,opacity] duration-300 ease-[cubic-bezier(0.22,1,0.36,1)] motion-reduce:transition-none"
+              className={`pointer-events-none absolute left-0 h-[2.5px] rounded-full bg-[#2563EB] dark:bg-[#60A5FA] transition-[transform,width,opacity] duration-300 ease-[cubic-bezier(0.22,1,0.36,1)] motion-reduce:transition-none ${
+                isBottom ? 'top-0' : 'bottom-0'
+              }`}
               style={{
                 width: `${indicatorStyle.width}px`,
                 transform: `translate3d(${indicatorStyle.left}px, 0, 0)`,
