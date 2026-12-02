@@ -8,3 +8,11 @@ coverage/
 !.env.example
 data/
 
+# Gemini CLI settings
+
+.gemini/
+
+
+# GitHub Actions credentials
+
+gha-creds-*.json
