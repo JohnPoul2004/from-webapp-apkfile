@@ -1,0 +1,4 @@
+# 1. Save build-dmm-apk.yml into .github/workflows/build-dmm-apk.yml
+# 2. Push to GitHub or trigger "Build DMM Media App APK" manually
+# 3. CI installs Temurin JDK 17 + Android SDK 35 + Gradle 8.10.2
+# 4. CI verifies app-debug.apk is > 100 KB (never 0 KB) and uploads it as an artifact
