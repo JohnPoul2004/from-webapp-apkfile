@@ -82,7 +82,7 @@ export const AccountProfileModal: React.FC<AccountProfileModalProps> = ({
         const d = new Date(quotaNextResetAt);
         return isNaN(d.getTime())
           ? null
-          : d.toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric' });
+          : d.toLocaleDateString('en-US', { timeZone: 'Asia/Manila', month: 'short', day: 'numeric', year: 'numeric' });
       })()
     : null;
 
@@ -91,7 +91,7 @@ export const AccountProfileModal: React.FC<AccountProfileModalProps> = ({
         const d = new Date(quotaLastResetAt);
         return isNaN(d.getTime())
           ? null
-          : d.toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric' });
+          : d.toLocaleDateString('en-US', { timeZone: 'Asia/Manila', month: 'short', day: 'numeric', year: 'numeric' });
       })()
     : null;
 

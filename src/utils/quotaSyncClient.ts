@@ -3,8 +3,11 @@ import { auth, db } from '../firebase';
 import type { QuotaTierName } from '../types';
 import {
   CachedAuthoritativeQuotaState,
+  QUOTA_TIERS,
   QUOTA_BASELINE_KEY,
   QUOTA_BASELINE_SIZES_KEY,
+  QUOTA_CYCLE_START_KEY,
+  QUOTA_LAST_RESET_CYCLE_KEY,
   QUOTA_RESET_STORAGE_KEY,
   LAST_QUOTA_RESET_KEY,
   applyAuthoritativeQuotaState,
@@ -22,6 +25,8 @@ export interface BackendQuotaStatusResponse extends CachedAuthoritativeQuotaStat
   history?: QuotaHistoryEntry[];
 }
 
+const lastMirroredDigestByUid = new Map<string, string>();
+
 async function getBearerToken(): Promise<string | null> {
   const user = auth.currentUser;
   if (!user) return null;
@@ -38,29 +43,67 @@ export async function mirrorQuotaStateToFirestore(
   const user = auth.currentUser;
   if (!user || !state.uid || user.uid !== state.uid) return;
 
-  try {
-    const userRef = doc(db, 'users', state.uid);
-    await setDoc(
-      userRef,
-      {
-        activeQuotaTier: state.planTier,
-        quotaCycleId: state.cycleId,
-        quotaCycleStartAt: state.cycleStartAt,
-        quotaLastResetAt: state.lastResetAt,
-        quotaNextResetAt: state.nextResetAt,
-        quotaUsed: state.usedQuota,
-        quotaLimit: state.totalLimit,
-        quotaRemaining: state.remainingQuota,
-        quotaUsagePercent: state.usagePercent,
-        quotaStatus: state.quotaStatus,
-        quotaTimeZone: state.timeZone,
-        quotaResetSchedule: state.resetScheduleLabel,
-        quotaUpdatedAt: state.updatedAt
-      },
-      { merge: true }
-    );
-  } catch (err) {
-    console.warn('[QuotaSync] Firestore user mirror skipped:', err);
+  const tierCfg = QUOTA_TIERS[state.planTier] || QUOTA_TIERS.Free;
+  const payload = {
+    activeQuotaTier: state.planTier,
+    quotaCycleId: state.cycleId,
+    quotaCycleStartAt: state.cycleStartAt,
+    quotaLastResetAt: state.lastResetAt,
+    quotaLastResetCycleId: state.lastResetCycleId || null,
+    quotaNextResetAt: state.nextResetAt,
+    quotaUsed: state.usedQuota,
+    quotaLimit: state.totalLimit,
+    quotaRemaining: state.remainingQuota,
+    quotaUsagePercent: state.usagePercent,
+    quotaStatus: state.quotaStatus,
+    quotaTimeZone: state.timeZone,
+    quotaResetSchedule: state.resetScheduleLabel,
+    quotaResetStatus: state.resetStatus,
+    quotaRetryCount: state.retryCount,
+    quotaLastError: state.lastError || null,
+    quotaStorageUsedBytes: state.storageBytesUsed,
+    quotaStorageLimitBytes: state.storageLimitBytes,
+    quotaStoragePercent: state.storagePercent,
+    quotaBaselineCounts: state.baselineCounts,
+    quotaBaselineSizes: state.baselineSizes,
+    quotaCategoryUsage: state.categoryBreakdown || {},
+    quotaLimits: {
+      totalItemsLimit: state.totalLimit,
+      totalStorageBytes: state.storageLimitBytes,
+      aiPromptsLimit: state.aiPromptsLimit,
+      aiImagesLimit: state.aiImagesLimit,
+      categories: tierCfg.limits
+    },
+    quotaAiPromptsUsed: state.aiPromptsUsed,
+    quotaAiPromptsLimit: state.aiPromptsLimit,
+    quotaAiPromptsUnlimited: state.aiPromptsUnlimited,
+    quotaAiImagesUsed: state.aiImagesUsed,
+    quotaAiImagesLimit: state.aiImagesLimit,
+    quotaAiImagesUnlimited: state.aiImagesUnlimited,
+    quotaUpdatedAt: state.updatedAt
+  };
+
+  const digest = JSON.stringify({
+    activeQuotaTier: payload.activeQuotaTier,
+    quotaCycleId: payload.quotaCycleId,
+    quotaLastResetAt: payload.quotaLastResetAt,
+    quotaNextResetAt: payload.quotaNextResetAt,
+    quotaUsed: payload.quotaUsed,
+    quotaRemaining: payload.quotaRemaining,
+    quotaResetStatus: payload.quotaResetStatus,
+    quotaAiPromptsUsed: payload.quotaAiPromptsUsed,
+    quotaAiImagesUsed: payload.quotaAiImagesUsed,
+    quotaCategoryUsage: payload.quotaCategoryUsage
+  });
+
+  if (lastMirroredDigestByUid.get(state.uid) !== digest) {
+    try {
+      const userRef = doc(db, 'users', state.uid);
+      await setDoc(userRef, payload, { merge: true });
+      lastMirroredDigestByUid.set(state.uid, digest);
+    } catch (err) {
+      console.warn('[QuotaSync] Firestore user mirror skipped:', err);
+    }
   }
 
   // Sync authoritative reset logs from backend into Firestore & local quota history
@@ -88,6 +131,8 @@ function readLegacySyncHints(): {
   legacyBaselineSizes?: Record<string, number>;
   legacyNextResetAt?: string | null;
   legacyLastResetAt?: string | null;
+  legacyCycleStartAt?: string | null;
+  legacyLastResetCycleId?: string | null;
   legacyAiPromptsUsed?: number;
   legacyAiImagesUsed?: number;
 } {
@@ -100,6 +145,8 @@ function readLegacySyncHints(): {
         : null;
 
     const legacyLastResetAt = localStorage.getItem(LAST_QUOTA_RESET_KEY) || null;
+    const legacyCycleStartAt = localStorage.getItem(QUOTA_CYCLE_START_KEY) || null;
+    const legacyLastResetCycleId = localStorage.getItem(QUOTA_LAST_RESET_CYCLE_KEY) || null;
 
     let legacyBaselineCounts: Record<string, number> | undefined;
     const baseCountsStr = localStorage.getItem(QUOTA_BASELINE_KEY);
@@ -118,6 +165,8 @@ function readLegacySyncHints(): {
       legacyBaselineSizes,
       legacyNextResetAt,
       legacyLastResetAt,
+      legacyCycleStartAt,
+      legacyLastResetCycleId,
       legacyAiPromptsUsed: getCycleAiPromptsUsed(),
       legacyAiImagesUsed: getCycleAiImagesUsed()
     };
@@ -145,6 +194,37 @@ export async function fetchAuthoritativeQuotaStatus(): Promise<BackendQuotaStatu
   applyAuthoritativeQuotaState(status);
   void mirrorQuotaStateToFirestore(status);
   return status;
+}
+
+export async function retryQuotaResetWithBackend(): Promise<{
+  didReset: boolean;
+  status: BackendQuotaStatusResponse | null;
+}> {
+  const token = await getBearerToken();
+  if (!token) {
+    return { didReset: false, status: null };
+  }
+
+  const res = await fetch('/api/quota/retry-reset', {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      Authorization: `Bearer ${token}`
+    }
+  });
+  const body = await res.json().catch(() => ({}));
+  if (!res.ok) {
+    if (body?.status) {
+      applyAuthoritativeQuotaState(body.status);
+      void mirrorQuotaStateToFirestore(body.status);
+    }
+    throw new Error(body?.error || `Failed to retry monthly reset (${res.status})`);
+  }
+  if (body?.status) {
+    applyAuthoritativeQuotaState(body.status, { isResetEvent: Boolean(body.didReset) });
+    void mirrorQuotaStateToFirestore(body.status);
+  }
+  return { didReset: Boolean(body?.didReset), status: body?.status || null };
 }
 
 export async function syncQuotaWithBackend(params: {

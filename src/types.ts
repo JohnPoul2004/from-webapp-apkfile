@@ -57,6 +57,7 @@ export type DashboardSection =
   | 'Generate AI Image'
   | 'Games'
   | 'Timer'
+  | 'DMM Media App'
   | 'Tags'
   | 'Terms of Service'
   | 'Privacy Policy';
@@ -472,11 +473,22 @@ export interface QuotaTierConfig {
   isPopular?: boolean;
 }
 
+export type CatchNowStoryStatus = 'draft' | 'published' | 'scheduled';
+
 export interface CatchNowOptionTranslation {
   id: string;
   language: string;
   title?: string;
   description: string;
+  updatedAt?: string;
+}
+
+export interface CatchNowStoryTranslation {
+  id: string;
+  language: string;
+  title: string;
+  storyAlternate?: string;
+  updatedAt?: string;
 }
 
 export interface CatchNowOption {
@@ -498,9 +510,13 @@ export interface CatchNowItem {
   authorEmail?: string;
   title: string;
   story: string;
+  storyAlternate?: string;
   storyAlternateEnabled?: boolean;
+  storyTranslations?: CatchNowStoryTranslation[];
   date: string;
+  scheduledDate?: string;
   time?: string;
+  status?: CatchNowStoryStatus;
   category?: string;
   coverPhoto?: string;
   options?: CatchNowOption[];

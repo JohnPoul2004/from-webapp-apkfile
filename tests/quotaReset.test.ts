@@ -1,14 +1,17 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
+  QUOTA_BILLING_TIMEZONE,
+  QUOTA_RESET_SCHEDULE_LABEL,
+  VALID_QUOTA_TIERS,
   addOneBillingMonth,
   createAnchorFromDate,
   evaluateBillingCycleRollover,
   extractZonedParts,
+  getMonthlyManilaCycleWindow,
   zonedWallTimeToUtc
-} from '../src/utils/quotaBillingCycle';
-import { QuotaService } from '../server/quotaService';
-import { VALID_QUOTA_TIERS } from '../src/utils/quotaBillingCycle';
+} from '../src/utils/quotaBillingCycle.ts';
+import { QuotaService } from '../server/quotaService.ts';
 
 test('Billing cycle handles month-end clamping (Jan 31 -> Feb 28/29 -> Mar 31) and DST transitions', () => {
   // Non-leap year 2026 in UTC
@@ -52,10 +55,35 @@ test('Billing cycle handles month-end clamping (Jan 31 -> Feb 28/29 -> Mar 31) a
   });
 });
 
+test('Asia/Manila 8th day 9:57 PM schedule window calculates exact boundaries before and after 21:57:00', () => {
+  const beforeReset = zonedWallTimeToUtc(2026, 12, 8, 21, 56, 59, QUOTA_BILLING_TIMEZONE);
+  const wBefore = getMonthlyManilaCycleWindow(beforeReset);
+  assert.equal(
+    wBefore.cycleStartAt.toISOString(),
+    zonedWallTimeToUtc(2026, 11, 8, 21, 57, 0, QUOTA_BILLING_TIMEZONE).toISOString()
+  );
+  assert.equal(
+    wBefore.nextResetAt.toISOString(),
+    zonedWallTimeToUtc(2026, 12, 8, 21, 57, 0, QUOTA_BILLING_TIMEZONE).toISOString()
+  );
+
+  const atReset = zonedWallTimeToUtc(2026, 12, 8, 21, 57, 0, QUOTA_BILLING_TIMEZONE);
+  const wAt = getMonthlyManilaCycleWindow(atReset);
+  assert.equal(
+    wAt.cycleStartAt.toISOString(),
+    zonedWallTimeToUtc(2026, 12, 8, 21, 57, 0, QUOTA_BILLING_TIMEZONE).toISOString()
+  );
+  assert.equal(
+    wAt.nextResetAt.toISOString(),
+    zonedWallTimeToUtc(2027, 1, 8, 21, 57, 0, QUOTA_BILLING_TIMEZONE).toISOString()
+  );
+  assert.equal(wAt.scheduleLabel, QUOTA_RESET_SCHEDULE_LABEL);
+});
+
 test('Deployment / initial sync does NOT reset active current-cycle quota prematurely', () => {
   const svc = new QuotaService(':memory:');
   try {
-    const start = new Date('2026-05-10T10:00:00.000Z');
+    const start = zonedWallTimeToUtc(2026, 12, 8, 22, 5, 0, QUOTA_BILLING_TIMEZONE);
     const synced = svc.syncAccount(
       'user-active-1',
       {
@@ -70,10 +98,14 @@ test('Deployment / initial sync does NOT reset active current-cycle quota premat
     );
 
     assert.equal(synced.planTier, 'Gold');
+    assert.equal(synced.timeZone, 'Asia/Manila');
     assert.equal(synced.usedQuota, 33);
     assert.equal(synced.remainingQuota, synced.totalLimit - 33);
     assert.equal(synced.lastResetAt, null);
-    assert.ok(new Date(synced.nextResetAt).getTime() > start.getTime());
+    assert.equal(
+      synced.nextResetAt,
+      zonedWallTimeToUtc(2027, 1, 8, 21, 57, 0, QUOTA_BILLING_TIMEZONE).toISOString()
+    );
 
     // Even if snapshotsReady=false comes in transiently, baseline/raw must not break
     const transient = svc.syncAccount(
@@ -82,7 +114,7 @@ test('Deployment / initial sync does NOT reset active current-cycle quota premat
         snapshotsReady: false,
         rawCounts: { videos: 0, news: 0, photos: 0 }
       },
-      new Date('2026-05-11T10:00:00.000Z')
+      zonedWallTimeToUtc(2026, 12, 10, 10, 0, 0, QUOTA_BILLING_TIMEZONE)
     );
     assert.equal(transient.usedQuota, 33);
   } finally {
@@ -90,16 +122,16 @@ test('Deployment / initial sync does NOT reset active current-cycle quota premat
   }
 });
 
-test('Automatic monthly reset resets used counters to 0, restores full allowance, preserves planTier, and prevents duplicates', () => {
+test('Automatic monthly reset at 8th 9:57 PM Asia/Manila resets all categories to 0, restores full limits, preserves planTier, and prevents duplicates', () => {
   const svc = new QuotaService(':memory:');
   try {
-    const t0 = new Date('2026-03-15T08:00:00.000Z');
-    svc.syncAccount(
+    // User synced during the November 8 -> December 8 cycle (before Dec 8 9:57 PM Manila)
+    const t0 = zonedWallTimeToUtc(2026, 11, 20, 14, 0, 0, QUOTA_BILLING_TIMEZONE);
+    const beforeSync = svc.syncAccount(
       'user-reset-1',
       {
         email: 'pro@example.com',
         planTier: 'Gold',
-        timeZone: 'Asia/Manila',
         snapshotsReady: true,
         rawCounts: { videos: 120, news: 300, photos: 400, polls: 20, quiz: 10, shorts: 50, pages: 10, events: 5, shopping: 15 },
         rawSizes: { videos: 500_000_000, photos: 250_000_000 }
@@ -107,24 +139,37 @@ test('Automatic monthly reset resets used counters to 0, restores full allowance
       t0
     );
 
-    // Consume AI prompts & images during March cycle
-    const ai1 = svc.consumeAiQuota('user-reset-1', 'gemini', 5, new Date('2026-03-20T08:00:00.000Z'));
-    const ai2 = svc.consumeAiQuota('user-reset-1', 'gemini-images', 3, new Date('2026-03-21T08:00:00.000Z'));
+    assert.equal(
+      beforeSync.nextResetAt,
+      zonedWallTimeToUtc(2026, 12, 8, 21, 57, 0, QUOTA_BILLING_TIMEZONE).toISOString()
+    );
+
+    // Consume AI prompts & images during November cycle
+    const ai1 = svc.consumeAiQuota('user-reset-1', 'gemini', 5, zonedWallTimeToUtc(2026, 11, 25, 9, 0, 0, QUOTA_BILLING_TIMEZONE));
+    const ai2 = svc.consumeAiQuota('user-reset-1', 'gemini-images', 3, zonedWallTimeToUtc(2026, 11, 26, 9, 0, 0, QUOTA_BILLING_TIMEZONE));
     assert.equal(ai1.allowed, true);
     assert.equal(ai2.allowed, true);
     assert.equal(ai2.status.aiPromptsUsed, 5);
     assert.equal(ai2.status.aiImagesUsed, 3);
 
-    // Trigger scheduled job right BEFORE next reset boundary -> should NOT reset
-    const beforeBoundary = svc.runScheduledResets(new Date('2026-04-15T07:59:59.000Z'));
+    // Trigger scheduled job right BEFORE Dec 8 9:57:00 PM Asia/Manila -> should NOT reset
+    const beforeBoundary = svc.runScheduledResets(
+      zonedWallTimeToUtc(2026, 12, 8, 21, 56, 59, QUOTA_BILLING_TIMEZONE)
+    );
     assert.equal(beforeBoundary.resetCount, 0);
 
-    // Trigger scheduled job AT / AFTER monthly reset boundary (offline user!)
-    const atBoundary = svc.runScheduledResets(new Date('2026-04-15T08:00:05.000Z'));
+    // Trigger scheduled job AT / AFTER Dec 8 9:57:00 PM Asia/Manila (even while offline!)
+    const atBoundary = svc.runScheduledResets(
+      zonedWallTimeToUtc(2026, 12, 8, 21, 57, 5, QUOTA_BILLING_TIMEZONE)
+    );
     assert.equal(atBoundary.resetCount, 1);
     assert.deepEqual(atBoundary.resetUids, ['user-reset-1']);
 
-    const afterStatus = svc.getStatus('user-reset-1', {}, new Date('2026-04-15T08:00:06.000Z'));
+    const afterStatus = svc.getStatus(
+      'user-reset-1',
+      {},
+      zonedWallTimeToUtc(2026, 12, 8, 21, 57, 10, QUOTA_BILLING_TIMEZONE)
+    );
     assert.equal(afterStatus.planTier, 'Gold');
     assert.equal(afterStatus.usedQuota, 0);
     assert.equal(afterStatus.remainingQuota, afterStatus.totalLimit);
@@ -134,21 +179,44 @@ test('Automatic monthly reset resets used counters to 0, restores full allowance
     assert.equal(afterStatus.storagePercent, 0);
     assert.equal(afterStatus.aiPromptsUsed, 0);
     assert.equal(afterStatus.aiImagesUsed, 0);
-    assert.equal(afterStatus.lastResetAt, '2026-04-15T08:00:00.000Z');
-    assert.equal(afterStatus.nextResetAt, '2026-05-15T08:00:00.000Z');
+    assert.equal(
+      afterStatus.lastResetAt,
+      zonedWallTimeToUtc(2026, 12, 8, 21, 57, 0, QUOTA_BILLING_TIMEZONE).toISOString()
+    );
+    assert.equal(
+      afterStatus.nextResetAt,
+      zonedWallTimeToUtc(2027, 1, 8, 21, 57, 0, QUOTA_BILLING_TIMEZONE).toISOString()
+    );
     assert.equal(afterStatus.history.length, 1);
     assert.equal(afterStatus.history[0].resetType, 'Auto Monthly Reset');
     assert.equal(afterStatus.history[0].previousUsage, 930);
     assert.equal(afterStatus.history[0].currentUsage, 0);
 
+    // Every category independently resets to 0 used and full remaining monthly limit
+    for (const catKey of Object.keys(afterStatus.categoryBreakdown)) {
+      const cat = afterStatus.categoryBreakdown[catKey];
+      assert.equal(cat.used, 0, `Category ${catKey} used should reset to 0`);
+      if (!cat.isUnlimited) {
+        assert.equal(cat.remaining, cat.limit, `Category ${catKey} remaining should match full limit`);
+      }
+    }
+
     // Duplicate-reset safeguard: calling processDueResetForUser or runScheduledResets again in same cycle does NOT reset twice
-    const dup1 = svc.processDueResetForUser('user-reset-1', new Date('2026-04-20T00:00:00.000Z'));
-    const dup2 = svc.runScheduledResets(new Date('2026-04-25T00:00:00.000Z'));
+    const dup1 = svc.processDueResetForUser(
+      'user-reset-1',
+      zonedWallTimeToUtc(2026, 12, 15, 12, 0, 0, QUOTA_BILLING_TIMEZONE)
+    );
+    const dup2 = svc.runScheduledResets(
+      zonedWallTimeToUtc(2026, 12, 25, 12, 0, 0, QUOTA_BILLING_TIMEZONE)
+    );
     assert.equal(dup1.didReset, false);
     assert.equal(dup2.resetCount, 0);
-    assert.equal(svc.getStatus('user-reset-1', {}, new Date('2026-04-25T00:00:00.000Z')).history.length, 1);
+    assert.equal(
+      svc.getStatus('user-reset-1', {}, zonedWallTimeToUtc(2026, 12, 25, 12, 0, 0, QUOTA_BILLING_TIMEZONE)).history.length,
+      1
+    );
 
-    // Creating 2 new items in April cycle increments usage from 0 -> 2 accurately
+    // Creating 2 new items in December cycle increments usage from 0 -> 2 accurately
     const newCycleUsage = svc.syncAccount(
       'user-reset-1',
       {
@@ -156,7 +224,7 @@ test('Automatic monthly reset resets used counters to 0, restores full allowance
         rawCounts: { videos: 122, news: 300, photos: 400, polls: 20, quiz: 10, shorts: 50, pages: 10, events: 5, shopping: 15 },
         rawSizes: { videos: 500_005_000, photos: 250_000_000 }
       },
-      new Date('2026-04-26T00:00:00.000Z')
+      zonedWallTimeToUtc(2026, 12, 26, 10, 0, 0, QUOTA_BILLING_TIMEZONE)
     );
     assert.equal(newCycleUsage.usedQuota, 2);
     assert.equal(newCycleUsage.storageBytesUsed, 5000);
@@ -165,15 +233,14 @@ test('Automatic monthly reset resets used counters to 0, restores full allowance
   }
 });
 
-test('Transient reset failure enters pending_retry with backoff and recovers automatically on retry', () => {
+test('Transient reset failure enters pending_retry (and error after repeated failures) and recovers automatically on retry', () => {
   const svc = new QuotaService(':memory:');
   try {
-    const t0 = new Date('2026-01-10T00:00:00.000Z');
+    const t0 = zonedWallTimeToUtc(2026, 1, 5, 10, 0, 0, QUOTA_BILLING_TIMEZONE);
     svc.syncAccount(
       'user-retry-1',
       {
         planTier: 'Silver',
-        timeZone: 'UTC',
         snapshotsReady: true,
         rawCounts: { videos: 10 }
       },
@@ -181,27 +248,42 @@ test('Transient reset failure enters pending_retry with backoff and recovers aut
     );
 
     svc.injectNextResetFailureForTest('user-retry-1');
-    const failedRun = svc.runScheduledResets(new Date('2026-02-10T00:00:05.000Z'));
+    const failedRun = svc.runScheduledResets(
+      zonedWallTimeToUtc(2026, 1, 8, 21, 57, 5, QUOTA_BILLING_TIMEZONE)
+    );
     assert.equal(failedRun.resetCount, 0);
     assert.equal(failedRun.failedCount, 1);
 
-    const pendingStatus = svc.getStatus('user-retry-1', {}, new Date('2026-02-10T00:00:06.000Z'));
-    // Note: getStatus itself calls processDueResetForUser synchronously unless throttled, wait: let's inspect raw fail first via injected failure
-    assert.equal(pendingStatus.usedQuota, 0); // Recovered on immediate follow-up call!
+    // Follow-up read recovers automatically when transient error clears
+    const pendingStatus = svc.getStatus(
+      'user-retry-1',
+      {},
+      zonedWallTimeToUtc(2026, 1, 8, 21, 57, 6, QUOTA_BILLING_TIMEZONE)
+    );
+    assert.equal(pendingStatus.usedQuota, 0);
     assert.equal(pendingStatus.resetStatus, 'idle');
 
-    // Also test explicit processDueResetForUser failure status before next retry attempt
+    // Explicit failure before next retry exposes pending_retry + error tracking
     svc.injectNextResetFailureForTest('user-retry-1');
-    const failDirect = svc.processDueResetForUser('user-retry-1', new Date('2026-03-10T00:00:01.000Z'));
+    const failDirect = svc.processDueResetForUser(
+      'user-retry-1',
+      zonedWallTimeToUtc(2026, 2, 8, 21, 57, 1, QUOTA_BILLING_TIMEZONE)
+    );
     assert.equal(failDirect.didReset, false);
     assert.equal(failDirect.status.resetStatus, 'pending_retry');
     assert.equal(failDirect.status.retryCount, 1);
     assert.ok(failDirect.status.lastError?.includes('Simulated transient'));
 
     // Next scheduled tick recovers cleanly
-    const recoveredRun = svc.runScheduledResets(new Date('2026-03-10T00:00:10.000Z'));
+    const recoveredRun = svc.runScheduledResets(
+      zonedWallTimeToUtc(2026, 2, 8, 21, 57, 10, QUOTA_BILLING_TIMEZONE)
+    );
     assert.equal(recoveredRun.resetCount, 1);
-    const recovered = svc.getStatus('user-retry-1', {}, new Date('2026-03-10T00:00:11.000Z'));
+    const recovered = svc.getStatus(
+      'user-retry-1',
+      {},
+      zonedWallTimeToUtc(2026, 2, 8, 21, 57, 11, QUOTA_BILLING_TIMEZONE)
+    );
     assert.equal(recovered.resetStatus, 'idle');
     assert.equal(recovered.retryCount, 0);
     assert.equal(recovered.lastError, null);
@@ -210,7 +292,7 @@ test('Transient reset failure enters pending_retry with backoff and recovers aut
   }
 });
 
-test('Multi-month offline catchup and all 13 subscription plans preserve full allowance after reset', () => {
+test('Multi-month offline catchup and all 13 subscription plans (including Free) preserve full allowance after reset', () => {
   const svc = new QuotaService(':memory:');
   try {
     for (const tier of VALID_QUOTA_TIERS) {
@@ -219,15 +301,14 @@ test('Multi-month offline catchup and all 13 subscription plans preserve full al
         uid,
         {
           planTier: tier,
-          timeZone: 'UTC',
           snapshotsReady: true,
           rawCounts: { videos: 5, photos: 5 }
         },
-        new Date('2026-01-05T12:00:00.000Z')
+        zonedWallTimeToUtc(2026, 1, 5, 12, 0, 0, QUOTA_BILLING_TIMEZONE)
       );
 
-      // Jump 3 months ahead (offline user)
-      const afterThreeMonths = new Date('2026-04-06T12:00:00.000Z');
+      // Jump 3 months ahead (offline user crossing Jan 8, Feb 8, Mar 8, Apr 8 @ 9:57 PM Manila)
+      const afterThreeMonths = zonedWallTimeToUtc(2026, 4, 9, 12, 0, 0, QUOTA_BILLING_TIMEZONE);
       const res = svc.processDueResetForUser(uid, afterThreeMonths);
       assert.equal(res.didReset, true);
       assert.equal(res.status.planTier, tier);
@@ -235,20 +316,28 @@ test('Multi-month offline catchup and all 13 subscription plans preserve full al
       assert.equal(res.status.remainingQuota, res.status.totalLimit);
       assert.equal(res.status.usagePercent, 0);
       assert.equal(res.status.quotaStatus, 'Available');
-      assert.equal(res.status.lastResetAt, '2026-04-05T12:00:00.000Z');
-      assert.equal(res.status.nextResetAt, '2026-05-05T12:00:00.000Z');
+      assert.equal(
+        res.status.lastResetAt,
+        zonedWallTimeToUtc(2026, 4, 8, 21, 57, 0, QUOTA_BILLING_TIMEZONE).toISOString()
+      );
+      assert.equal(
+        res.status.nextResetAt,
+        zonedWallTimeToUtc(2026, 5, 8, 21, 57, 0, QUOTA_BILLING_TIMEZONE).toISOString()
+      );
     }
 
-    // Verify evaluateBillingCycleRollover count across 3 skipped boundaries
-    const anchor = createAnchorFromDate(new Date('2026-01-05T12:00:00.000Z'), 'UTC');
+    // Verify evaluateBillingCycleRollover count across 4 monthly boundaries (Jan 8, Feb 8, Mar 8, Apr 8)
+    const janWindow = getMonthlyManilaCycleWindow(
+      zonedWallTimeToUtc(2026, 1, 5, 12, 0, 0, QUOTA_BILLING_TIMEZONE)
+    );
     const rollover = evaluateBillingCycleRollover(
-      '2026-01-05T12:00:00.000Z',
-      '2026-02-05T12:00:00.000Z',
-      anchor,
-      new Date('2026-04-06T12:00:00.000Z')
+      janWindow.cycleStartAt.toISOString(),
+      janWindow.nextResetAt.toISOString(),
+      janWindow.anchor,
+      zonedWallTimeToUtc(2026, 4, 9, 12, 0, 0, QUOTA_BILLING_TIMEZONE)
     );
     assert.equal(rollover.isDue, true);
-    assert.equal(rollover.rolledOverCycles, 3);
+    assert.equal(rollover.rolledOverCycles, 4);
   } finally {
     svc.close();
   }

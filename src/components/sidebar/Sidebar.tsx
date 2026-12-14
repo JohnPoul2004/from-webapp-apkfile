@@ -45,7 +45,8 @@ import {
   X,
   Tag,
   Layers,
-  Calendar
+  Calendar,
+  Smartphone
 } from 'lucide-react';
 import { DashboardSection, QuotaTierName } from '../../types';
 import { SidebarAccountProfile } from './SidebarAccountProfile';
@@ -171,7 +172,8 @@ export const Sidebar: React.FC<SidebarProps> = ({
                 : { label: 'CONNECTED', tone: 'connected' }
               : { label: 'OFFLINE', tone: 'offline' }
           },
-          { id: 'Solo Parent', label: 'Solo Parent', icon: UsersRound }
+          { id: 'Solo Parent', label: 'Solo Parent', icon: UsersRound },
+          { id: 'DMM Media App', label: 'DMM Media App', icon: Smartphone }
         ],
         moreItems: [
           { id: 'TV Schedule', label: 'TV Schedule', icon: Tv },

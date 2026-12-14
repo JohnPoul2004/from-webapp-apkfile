@@ -3,10 +3,16 @@ import fs from 'fs';
 import { DatabaseSync } from 'node:sqlite';
 import type { QuotaTierName } from '../src/types.ts';
 import {
-  addOneBillingMonth,
-  buildCycleId,
-  createAnchorFromDate,
+  MONTHLY_RESET_ANCHOR,
+  QUOTA_BILLING_TIMEZONE,
+  QUOTA_RESET_DAY,
+  QUOTA_RESET_HOUR,
+  QUOTA_RESET_MINUTE,
+  QUOTA_RESET_SCHEDULE_LABEL,
+  QUOTA_RESET_SECOND,
   evaluateBillingCycleRollover,
+  getMonthlyManilaCycleWindow,
+  isAlignedToMonthlyManilaSchedule,
   normalizeQuotaTierName,
   sanitizeRawQuotaMap,
   sanitizeTimeZone,
@@ -18,6 +24,7 @@ import type { BillingAnchor, RawQuotaMap } from '../src/utils/quotaBillingCycle.
 import {
   getGeminiImageLimitForTier,
   getGeminiPromptLimitForTier,
+  getTierCategoryLimits,
   getTierStorageLimitBytes,
   getTierTotalItemsLimit
 } from '../src/utils/quotaPlanLimits.ts';
@@ -32,6 +39,16 @@ export interface QuotaHistoryRecord {
   changeLabel: string;
   resetType: 'Usage Update' | 'Auto Monthly Reset' | 'Manual Reset';
   isReset: boolean;
+}
+
+export interface QuotaCategoryBreakdownItem {
+  id: string;
+  label: string;
+  used: number;
+  limit: number;
+  remaining: number;
+  isUnlimited: boolean;
+  storageBytes: number;
 }
 
 export interface AuthoritativeQuotaStatus {
@@ -51,6 +68,7 @@ export interface AuthoritativeQuotaStatus {
   rawSizes: RawQuotaMap;
   baselineSizes: RawQuotaMap;
   effectiveSizes: RawQuotaMap & { products: number };
+  categoryBreakdown: Record<string, QuotaCategoryBreakdownItem>;
   aiPromptsUsed: number;
   aiPromptsLimit: number;
   aiPromptsUnlimited: boolean;
@@ -83,6 +101,8 @@ export interface QuotaSyncPayload {
   legacyBaselineSizes?: Partial<Record<string, unknown>>;
   legacyNextResetAt?: string | null;
   legacyLastResetAt?: string | null;
+  legacyCycleStartAt?: string | null;
+  legacyLastResetCycleId?: string | null;
   legacyAiPromptsUsed?: number;
   legacyAiImagesUsed?: number;
 }
@@ -329,6 +349,7 @@ export class QuotaService {
     const planTier = normalizeQuotaTierName(row.plan_tier);
     const totalLimit = getTierTotalItemsLimit(planTier);
     const storageLimitBytes = getTierStorageLimitBytes(planTier);
+    const categoryLimits = getTierCategoryLimits(planTier);
     const promptLimits = getGeminiPromptLimitForTier(planTier);
     const imageLimits = getGeminiImageLimitForTier(planTier);
 
@@ -351,6 +372,63 @@ export class QuotaService {
         ? Math.min(100, Math.round((storageBytesUsed / storageLimitBytes) * 100))
         : 0;
 
+    const aiPromptsUsed = Math.max(0, row.ai_prompts_used || 0);
+    const aiImagesUsed = Math.max(0, row.ai_images_used || 0);
+
+    const categoryDefs: Array<{
+      id: keyof RawQuotaMap;
+      label: string;
+      limit: number;
+    }> = [
+      { id: 'videos', label: 'Videos', limit: categoryLimits.videos },
+      { id: 'shorts', label: 'Shorts', limit: categoryLimits.shorts ?? categoryLimits.videos },
+      { id: 'news', label: 'Showbiz News', limit: categoryLimits.news },
+      { id: 'photos', label: 'Photos & Albums', limit: categoryLimits.photos },
+      { id: 'polls', label: 'Polls & Surveys', limit: categoryLimits.polls },
+      { id: 'quiz', label: 'Interactive Quizzes', limit: categoryLimits.quiz },
+      { id: 'pages', label: 'Pages & Hubs', limit: categoryLimits.pages ?? 10 },
+      { id: 'events', label: 'Events & Coverage', limit: categoryLimits.events ?? 10 },
+      { id: 'shopping', label: 'Shopping & Merch', limit: categoryLimits.shopping ?? categoryLimits.products ?? 10 }
+    ];
+
+    const categoryBreakdown: Record<string, QuotaCategoryBreakdownItem> = {};
+    for (const def of categoryDefs) {
+      const catUsed = effectiveCounts[def.id] || 0;
+      categoryBreakdown[def.id] = {
+        id: def.id,
+        label: def.label,
+        used: catUsed,
+        limit: def.limit,
+        remaining: Math.max(0, def.limit - catUsed),
+        isUnlimited: false,
+        storageBytes: effectiveSizes[def.id] || 0
+      };
+    }
+
+    categoryBreakdown.gemini = {
+      id: 'gemini',
+      label: 'Gemini AI Prompts',
+      used: aiPromptsUsed,
+      limit: promptLimits.limit,
+      remaining: promptLimits.isUnlimited
+        ? Number.MAX_SAFE_INTEGER
+        : Math.max(0, promptLimits.limit - aiPromptsUsed),
+      isUnlimited: promptLimits.isUnlimited,
+      storageBytes: 0
+    };
+
+    categoryBreakdown['gemini-images'] = {
+      id: 'gemini-images',
+      label: 'Image Tokens',
+      used: aiImagesUsed,
+      limit: imageLimits.limit,
+      remaining: imageLimits.isUnlimited
+        ? Number.MAX_SAFE_INTEGER
+        : Math.max(0, imageLimits.limit - aiImagesUsed),
+      isUnlimited: imageLimits.isUnlimited,
+      storageBytes: 0
+    };
+
     return {
       uid: row.uid,
       planTier,
@@ -368,10 +446,11 @@ export class QuotaService {
       rawSizes,
       baselineSizes,
       effectiveSizes,
-      aiPromptsUsed: Math.max(0, row.ai_prompts_used || 0),
+      categoryBreakdown,
+      aiPromptsUsed,
       aiPromptsLimit: promptLimits.limit,
       aiPromptsUnlimited: promptLimits.isUnlimited,
-      aiImagesUsed: Math.max(0, row.ai_images_used || 0),
+      aiImagesUsed,
       aiImagesLimit: imageLimits.limit,
       aiImagesUnlimited: imageLimits.isUnlimited,
       cycleId: row.current_cycle_id,
@@ -379,9 +458,9 @@ export class QuotaService {
       lastResetAt: row.last_reset_at || null,
       lastResetCycleId: row.last_reset_cycle_id || null,
       nextResetAt: row.next_reset_at,
-      timeZone: sanitizeTimeZone(row.time_zone),
-      anchorDay: row.anchor_day,
-      resetScheduleLabel: `Recurring Monthly Cycle (Day ${row.anchor_day})`,
+      timeZone: QUOTA_BILLING_TIMEZONE,
+      anchorDay: QUOTA_RESET_DAY,
+      resetScheduleLabel: QUOTA_RESET_SCHEDULE_LABEL,
       resetStatus:
         row.reset_status === 'pending_retry'
           ? 'pending_retry'
@@ -395,25 +474,81 @@ export class QuotaService {
     };
   }
 
+  private alignRowToManilaSchedule(
+    row: QuotaAccountRow,
+    nowDate: Date = new Date()
+  ): QuotaAccountRow {
+    const parsedNext = new Date(row.next_reset_at);
+    const alreadyAligned =
+      sanitizeTimeZone(row.time_zone) === QUOTA_BILLING_TIMEZONE &&
+      row.anchor_day === QUOTA_RESET_DAY &&
+      row.anchor_hour === QUOTA_RESET_HOUR &&
+      row.anchor_minute === QUOTA_RESET_MINUTE &&
+      row.anchor_second === QUOTA_RESET_SECOND &&
+      isAlignedToMonthlyManilaSchedule(parsedNext);
+
+    if (alreadyAligned) return row;
+
+    const currentWindow = getMonthlyManilaCycleWindow(nowDate);
+    const cycleStartMs = new Date(row.cycle_start_at).getTime();
+    const lastResetMs = row.last_reset_at ? new Date(row.last_reset_at).getTime() : NaN;
+    const windowStartMs = currentWindow.cycleStartAt.getTime();
+
+    const alreadyInCurrentCycle =
+      (!isNaN(lastResetMs) && lastResetMs >= windowStartMs) ||
+      row.last_reset_cycle_id === currentWindow.cycleId ||
+      (!isNaN(cycleStartMs) && cycleStartMs >= windowStartMs);
+
+    const nextCycleId = alreadyInCurrentCycle ? currentWindow.cycleId : row.current_cycle_id;
+    const nextCycleStartAt = alreadyInCurrentCycle
+      ? currentWindow.cycleStartAt.toISOString()
+      : row.cycle_start_at;
+    const nextResetAtIso = alreadyInCurrentCycle
+      ? currentWindow.nextResetAt.toISOString()
+      : currentWindow.cycleStartAt.toISOString();
+
+    this.db
+      .prepare(
+        `UPDATE quota_accounts
+         SET time_zone = ?,
+             anchor_day = ?,
+             anchor_hour = ?,
+             anchor_minute = ?,
+             anchor_second = ?,
+             current_cycle_id = ?,
+             cycle_start_at = ?,
+             next_reset_at = ?,
+             updated_at = ?
+         WHERE uid = ?`
+      )
+      .run(
+        QUOTA_BILLING_TIMEZONE,
+        QUOTA_RESET_DAY,
+        QUOTA_RESET_HOUR,
+        QUOTA_RESET_MINUTE,
+        QUOTA_RESET_SECOND,
+        nextCycleId,
+        nextCycleStartAt,
+        nextResetAtIso,
+        nowDate.toISOString(),
+        row.uid
+      );
+
+    return this.getRow(row.uid)!;
+  }
+
   private ensureAccountExists(
     uid: string,
     payload: QuotaSyncPayload = {},
     nowDate: Date = new Date()
   ): QuotaAccountRow {
     const existing = this.getRow(uid);
-    if (existing) return existing;
-
-    const safeTz = sanitizeTimeZone(payload.timeZone);
-    const nowIso = nowDate.toISOString();
-
-    // Preserve any pre-existing valid schedule rather than wiping current cycle on deploy!
-    let nextResetDate: Date | null = null;
-    if (payload.legacyNextResetAt) {
-      const parsedNext = new Date(payload.legacyNextResetAt);
-      if (!isNaN(parsedNext.getTime())) {
-        nextResetDate = parsedNext;
-      }
+    if (existing) {
+      return this.alignRowToManilaSchedule(existing, nowDate);
     }
+
+    const nowIso = nowDate.toISOString();
+    const window = getMonthlyManilaCycleWindow(nowDate);
 
     let lastResetAt: string | null = null;
     if (payload.legacyLastResetAt) {
@@ -423,28 +558,37 @@ export class QuotaService {
       }
     }
 
-    const anchorSource = nextResetDate || nowDate;
-    const anchor = createAnchorFromDate(anchorSource, safeTz);
+    let lastResetCycleId: string | null =
+      typeof payload.legacyLastResetCycleId === 'string' && payload.legacyLastResetCycleId
+        ? payload.legacyLastResetCycleId
+        : null;
 
-    let cycleStartDate: Date;
-    if (nextResetDate) {
-      // Derive cycle start as 1 billing month before legacy nextResetDate
-      if (lastResetAt) {
-        const parsedLast = new Date(lastResetAt);
-        cycleStartDate =
-          parsedLast.getTime() < nextResetDate.getTime()
-            ? parsedLast
-            : nowDate;
-      } else {
-        cycleStartDate = subtractOneBillingMonth(nextResetDate, anchor);
+    let nextResetDate = window.nextResetAt;
+    let cycleStartDate = window.cycleStartAt;
+    let cycleId = window.cycleId;
+
+    // Preserve a pre-existing aligned schedule (e.g., hydrated from Firestore after server restart)
+    if (payload.legacyNextResetAt) {
+      const parsedNext = new Date(payload.legacyNextResetAt);
+      if (!isNaN(parsedNext.getTime()) && isAlignedToMonthlyManilaSchedule(parsedNext)) {
+        nextResetDate = parsedNext;
+        const parsedCycleStart = payload.legacyCycleStartAt ? new Date(payload.legacyCycleStartAt) : null;
+        if (parsedCycleStart && !isNaN(parsedCycleStart.getTime())) {
+          cycleStartDate = parsedCycleStart;
+        } else {
+          cycleStartDate = subtractOneBillingMonth(parsedNext, MONTHLY_RESET_ANCHOR);
+        }
+        cycleId = getMonthlyManilaCycleWindow(cycleStartDate).cycleId;
       }
-    } else {
-      // Brand new schedule: starts now, first automatic monthly reset is 1 month ahead
-      cycleStartDate = nowDate;
-      nextResetDate = addOneBillingMonth(nowDate, anchor);
     }
 
-    const cycleId = buildCycleId(cycleStartDate, safeTz);
+    if (!lastResetCycleId && lastResetAt) {
+      const lastResetWindow = getMonthlyManilaCycleWindow(new Date(lastResetAt));
+      if (lastResetWindow.cycleStartAt.getTime() === cycleStartDate.getTime()) {
+        lastResetCycleId = lastResetWindow.cycleId;
+      }
+    }
+
     const initialPlan = normalizeQuotaTierName(payload.planTier);
     const rawCounts = sanitizeRawQuotaMap(payload.rawCounts);
     const baselineCounts = sanitizeRawQuotaMap(payload.legacyBaselineCounts);
@@ -477,16 +621,16 @@ export class QuotaService {
         uid,
         payload.email || null,
         initialPlan,
-        safeTz,
-        anchor.anchorDay,
-        anchor.anchorHour,
-        anchor.anchorMinute,
-        anchor.anchorSecond,
+        QUOTA_BILLING_TIMEZONE,
+        QUOTA_RESET_DAY,
+        QUOTA_RESET_HOUR,
+        QUOTA_RESET_MINUTE,
+        QUOTA_RESET_SECOND,
         cycleId,
         cycleStartDate.toISOString(),
         nextResetDate.toISOString(),
         lastResetAt,
-        null,
+        lastResetCycleId,
         JSON.stringify(rawCounts),
         JSON.stringify(baselineCounts),
         JSON.stringify(rawSizes),
@@ -502,23 +646,24 @@ export class QuotaService {
 
   /**
    * Executes an idempotent automatic monthly reset if the account's billing cycle
-   * has crossed its `next_reset_at` boundary (or is in retry state).
+   * has crossed its 8th day 9:57 PM Asia/Manila `next_reset_at` boundary (or is in retry state).
    */
   public processDueResetForUser(
     uid: string,
     nowDate: Date = new Date()
   ): { didReset: boolean; status: AuthoritativeQuotaStatus; error?: string } {
-    const row = this.getRow(uid);
-    if (!row) {
+    const existing = this.getRow(uid);
+    if (!existing) {
       throw new Error(`Quota account not found for uid: ${uid}`);
     }
+    const row = this.alignRowToManilaSchedule(existing, nowDate);
 
     const anchor: BillingAnchor = {
-      anchorDay: row.anchor_day,
-      anchorHour: row.anchor_hour,
-      anchorMinute: row.anchor_minute,
-      anchorSecond: row.anchor_second,
-      timeZone: sanitizeTimeZone(row.time_zone)
+      anchorDay: QUOTA_RESET_DAY,
+      anchorHour: QUOTA_RESET_HOUR,
+      anchorMinute: QUOTA_RESET_MINUTE,
+      anchorSecond: QUOTA_RESET_SECOND,
+      timeZone: QUOTA_BILLING_TIMEZONE
     };
 
     const rollover = evaluateBillingCycleRollover(
@@ -573,11 +718,16 @@ export class QuotaService {
 
         // Set baselines equal to current raw snapshots so effective usage becomes 0
         // across all workspace categories without deleting any user content.
-        // Also reset AI prompt & image counters to 0 while preserving subscription planTier!
+        // Also reset AI prompt & image counters to 0 while preserving subscription planTier.
         this.db
           .prepare(
             `UPDATE quota_accounts
-             SET current_cycle_id = ?,
+             SET time_zone = ?,
+                 anchor_day = ?,
+                 anchor_hour = ?,
+                 anchor_minute = ?,
+                 anchor_second = ?,
+                 current_cycle_id = ?,
                  cycle_start_at = ?,
                  next_reset_at = ?,
                  last_reset_at = ?,
@@ -594,6 +744,11 @@ export class QuotaService {
              WHERE uid = ?`
           )
           .run(
+            QUOTA_BILLING_TIMEZONE,
+            QUOTA_RESET_DAY,
+            QUOTA_RESET_HOUR,
+            QUOTA_RESET_MINUTE,
+            QUOTA_RESET_SECOND,
             rollover.dueCycleId,
             rollover.cycleStartAt,
             rollover.nextResetAt,
@@ -643,20 +798,21 @@ export class QuotaService {
       console.error(`[QuotaScheduler] Failed reset for uid=${uid}:`, msg);
 
       const nextRetryCount = (row.retry_count || 0) + 1;
+      const nextStatus = nextRetryCount >= 5 ? 'error' : 'pending_retry';
       const backoffMs = Math.min(300_000, 5_000 * Math.pow(2, nextRetryCount - 1));
       const nextRetryAt = new Date(nowDate.getTime() + backoffMs).toISOString();
 
       this.db
         .prepare(
           `UPDATE quota_accounts
-           SET reset_status = 'pending_retry',
+           SET reset_status = ?,
                retry_count = ?,
                next_retry_at = ?,
                last_error = ?,
                updated_at = ?
            WHERE uid = ?`
         )
-        .run(nextRetryCount, nextRetryAt, msg, nowIso, uid);
+        .run(nextStatus, nextRetryCount, nextRetryAt, msg, nowIso, uid);
 
       const errorStatus = this.rowToStatus(this.getRow(uid)!);
       this.emit(uid, 'quota_updated', errorStatus);
@@ -683,9 +839,6 @@ export class QuotaService {
         canUpdateSnapshots && payload.rawSizes
           ? sanitizeRawQuotaMap(payload.rawSizes)
           : safeParseMap(row.raw_sizes_json);
-      const nextTz = payload.timeZone
-        ? sanitizeTimeZone(payload.timeZone)
-        : sanitizeTimeZone(row.time_zone);
 
       const currentBaselineCounts = safeParseMap(row.baseline_counts_json);
       const clampedBaselineCounts: RawQuotaMap = canUpdateSnapshots
@@ -739,7 +892,7 @@ export class QuotaService {
         .run(
           payload.email || null,
           nextPlan,
-          nextTz,
+          QUOTA_BILLING_TIMEZONE,
           JSON.stringify(nextRawCounts),
           JSON.stringify(clampedBaselineCounts),
           JSON.stringify(nextRawSizes),

@@ -1,6 +1,6 @@
-import { collection, doc, getDocs, limit, orderBy, query, setDoc, serverTimestamp } from 'firebase/firestore';
+import { collection, doc, getDocs, setDoc, serverTimestamp } from 'firebase/firestore';
 import { db } from '../firebase';
-import { getLastQuotaResetDate } from '../data/quotaTiers';
+import { QUOTA_CYCLE_ID_KEY, getLastQuotaResetDate } from '../data/quotaTiers';
 
 export interface QuotaHistoryEntry {
   id: string;
@@ -16,9 +16,11 @@ export interface QuotaHistoryEntry {
 
 const HISTORY_KEY_PREFIX = 'dmm_quota_history_';
 const SNAPSHOT_KEY_PREFIX = 'dmm_quota_snapshot_';
+const SNAPSHOT_CYCLE_PREFIX = 'dmm_quota_snapshot_cycle_';
 
 const getHistoryStorageKey = (uid: string) => `${HISTORY_KEY_PREFIX}${uid || 'guest'}`;
 const getSnapshotStorageKey = (uid: string) => `${SNAPSHOT_KEY_PREFIX}${uid || 'guest'}`;
+const getSnapshotCycleKey = (uid: string) => `${SNAPSHOT_CYCLE_PREFIX}${uid || 'guest'}`;
 
 export const readLocalQuotaHistory = (uid: string): QuotaHistoryEntry[] => {
   try {
@@ -53,9 +55,17 @@ export const readQuotaSnapshot = (uid: string): Record<string, number> | null =>
   }
 };
 
-export const saveQuotaSnapshot = (uid: string, snapshot: Record<string, number>) => {
+export const saveQuotaSnapshot = (
+  uid: string,
+  snapshot: Record<string, number>,
+  cycleId?: string
+) => {
   try {
     localStorage.setItem(getSnapshotStorageKey(uid), JSON.stringify(snapshot));
+    const activeCycle = cycleId || localStorage.getItem(QUOTA_CYCLE_ID_KEY) || '';
+    if (activeCycle) {
+      localStorage.setItem(getSnapshotCycleKey(uid), activeCycle);
+    }
   } catch {
     // Ignore storage quota errors
   }
@@ -113,31 +123,58 @@ export const recordQuotaHistoryEntry = async (
 
 export const syncQuotaSnapshotAndHistory = async (
   uid: string,
-  currentSnapshot: Record<string, { label: string; used: number }>
+  currentSnapshot: Record<string, { label: string; used: number }>,
+  currentCycleId?: string
 ): Promise<boolean> => {
   const prevSnapshot = readQuotaSnapshot(uid);
+  const prevCycleId = (() => {
+    try {
+      return localStorage.getItem(getSnapshotCycleKey(uid)) || '';
+    } catch {
+      return '';
+    }
+  })();
+  const activeCycleId =
+    currentCycleId ||
+    (() => {
+      try {
+        return localStorage.getItem(QUOTA_CYCLE_ID_KEY) || '';
+      } catch {
+        return '';
+      }
+    })();
+
   const nextNumbers: Record<string, number> = {};
   Object.entries(currentSnapshot).forEach(([key, val]) => {
     nextNumbers[key] = val.used;
   });
 
-  if (!prevSnapshot) {
-    saveQuotaSnapshot(uid, nextNumbers);
+  // Reset snapshot cleanly across billing cycle rollovers instead of logging "-N Usage Update" per category
+  const isCycleRollover = Boolean(prevCycleId && activeCycleId && prevCycleId !== activeCycleId);
 
-    // Ensure the latest actual reset date is represented if present and not yet recorded
+  if (!prevSnapshot || isCycleRollover) {
+    saveQuotaSnapshot(uid, nextNumbers, activeCycleId);
+
     const lastReset = getLastQuotaResetDate();
     if (lastReset) {
       const existing = readLocalQuotaHistory(uid);
-      const resetId = `qh_reset_${lastReset.getTime()}`;
+      const resetId = activeCycleId
+        ? `qh_reset_${uid}_${activeCycleId}`
+        : `qh_reset_${lastReset.getTime()}`;
       const alreadyHasReset = existing.some(
-        (e) => e.id === resetId || (e.isReset && Math.abs(new Date(e.timestamp).getTime() - lastReset.getTime()) < 5000)
+        (e) =>
+          e.id === resetId ||
+          (e.isReset && Math.abs(new Date(e.timestamp).getTime() - lastReset.getTime()) < 5000)
       );
       if (!alreadyHasReset) {
+        const prevTotal = prevSnapshot
+          ? Object.values(prevSnapshot).reduce((acc, v) => acc + (Number(v) || 0), 0)
+          : 0;
         await recordQuotaHistoryEntry(uid, {
           id: resetId,
           timestamp: lastReset.toISOString(),
           category: 'All Quota Categories',
-          previousUsage: 0,
+          previousUsage: prevTotal,
           currentUsage: 0,
           resetType: 'Auto Monthly Reset',
           isReset: true
@@ -163,7 +200,7 @@ export const syncQuotaSnapshotAndHistory = async (
     }
   }
 
-  saveQuotaSnapshot(uid, nextNumbers);
+  saveQuotaSnapshot(uid, nextNumbers, activeCycleId);
   return changed;
 };
 

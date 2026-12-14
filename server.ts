@@ -6,6 +6,13 @@ import { GoogleGenAI } from "@google/genai";
 import { initializeApp as initializeAdminApp, getApps as getAdminApps } from "firebase-admin/app";
 import { getAuth as getAdminAuth } from "firebase-admin/auth";
 import { QuotaService } from "./server/quotaService.ts";
+import {
+  buildSourceZipArchive,
+  cleanupTempDir,
+  getAndroidAppInfo,
+  getGitHubActionsWorkflowYaml,
+  resolveVerifiedApk,
+} from "./server/androidAppService.ts";
 import { VALID_QUOTA_TIERS } from "./src/utils/quotaBillingCycle.ts";
 
 dotenv.config();
@@ -216,6 +223,7 @@ async function startServer() {
 
   // Valid active Gemini API models (prioritizing fast and available models)
   const OFFICIAL_MODELS = [
+    'gemini-4-hydrogen',
     'gemini-3.1-flash-lite',
     'gemini-3.8-flash',
     'gemini-flash-latest',
@@ -223,7 +231,14 @@ async function startServer() {
   ];
 
   const getOfficialModelName = (modelName: string): string => {
-    if (!modelName) return 'gemini-3.8-flash';
+    if (!modelName) return 'gemini-4-hydrogen';
+    if (
+      modelName === 'gemini-4-hydrogen' ||
+      modelName === 'gemini-4-flash' ||
+      modelName === 'gemini-hydrogen'
+    ) {
+      return 'gemini-4-hydrogen';
+    }
     if (
       modelName === 'gemini-3.7-flash' ||
       modelName === 'gemini-3.6-flash' ||
@@ -245,7 +260,7 @@ async function startServer() {
     if (modelName.includes('pro')) {
       return 'gemini-3.1-pro-preview';
     }
-    return 'gemini-3.8-flash';
+    return 'gemini-4-hydrogen';
   };
 
   function generateFallbackNarrative(title: string, contentType: string, contextText: string): string {
@@ -474,38 +489,43 @@ Language context: ${language || 'English'}.`;
     }
   });
 
-  // API route for translating text (e.g. story option description values)
+  // API route for translating text (story narratives and option descriptions)
   app.post("/api/gemini/translate", async (req, res) => {
     try {
-      const { text, targetLanguage, title, model } = req.body;
-      const requestedModel = model || 'gemini-3.8-flash';
+      const { text, targetLanguage, title, model } = req.body || {};
+      const requestedModel = typeof model === 'string' && model.trim() ? model.trim() : 'gemini-4-hydrogen';
+      const cleanLanguage = typeof targetLanguage === 'string' && targetLanguage.trim()
+        ? targetLanguage.trim().slice(0, 60)
+        : 'Filipino';
+      const cleanTitle = typeof title === 'string' ? title.trim().slice(0, 300) : '';
+      const cleanText = typeof text === 'string' ? text.trim().slice(0, 8000) : '';
 
       if (!process.env.GEMINI_API_KEY) {
-        return res.status(500).json({ error: "GEMINI_API_KEY is not configured in the environment." });
+        return res.status(503).json({ error: "Translation service unavailable: GEMINI_API_KEY is not configured on the server." });
       }
 
-      if (!text || !text.trim()) {
-        return res.status(400).json({ error: "Text to translate is required." });
+      if (!cleanText && !cleanTitle) {
+        return res.status(400).json({ error: "Source text or title to translate is required." });
       }
 
-      const prompt = `Translate the following content into ${targetLanguage || 'Filipino'}.
-Ensure fluent, natural, and idiomatic translation suitable for Philippine media broadcasting.
-Return strictly valid JSON with this format:
+      const prompt = `Translate the following broadcast story content into ${cleanLanguage}.
+Ensure fluent, natural, accurate, and idiomatic translation while preserving the original meaning and tone.
+Return strictly valid JSON with this exact schema:
 {
-  "translatedText": "the translated description text here",
-  "translatedTitle": "the translated title here if title was provided, else empty string"
+  "translatedText": "the translated text/description here (or empty string if source description was empty)",
+  "translatedTitle": "the translated title here (or empty string if source title was empty)"
 }
 
-Source Title: "${title || ''}"
-Source Description: "${text.trim()}"
+Source Title: ${JSON.stringify(cleanTitle)}
+Source Text: ${JSON.stringify(cleanText)}
 
-Do not wrap in markdown quotes or preamble. Provide only the JSON object.`;
+Do not wrap in markdown code fences or add extra commentary. Provide only the JSON object.`;
 
-      const { text: outputText } = await generateWithModelFallback(
+      const { text: outputText, modelUsed } = await generateWithModelFallback(
         requestedModel,
         prompt,
         {
-          temperature: 0.3,
+          temperature: 0.2,
           responseMimeType: "application/json"
         }
       );
@@ -516,27 +536,39 @@ Do not wrap in markdown quotes or preamble. Provide only the JSON object.`;
         parsed = JSON.parse(cleaned);
       } catch {
         parsed = {
-          translatedText: outputText.trim(),
-          translatedTitle: title ? `${title} (${targetLanguage})` : ''
+          translatedText: cleanText ? outputText.trim() : '',
+          translatedTitle: cleanTitle && !cleanText ? outputText.trim() : ''
         };
       }
 
+      const translatedText = typeof parsed?.translatedText === 'string' ? parsed.translatedText.trim() : '';
+      const translatedTitle = typeof parsed?.translatedTitle === 'string' ? parsed.translatedTitle.trim() : '';
+
+      if (!translatedText && !translatedTitle) {
+        return res.status(502).json({ error: "Translation service returned an empty translation. Please try again." });
+      }
+
       res.json({
-        translatedText: parsed.translatedText || outputText.trim(),
-        translatedTitle: parsed.translatedTitle || ''
+        translatedText: translatedText || (cleanText ? outputText.trim() : ''),
+        translatedTitle,
+        targetLanguage: cleanLanguage,
+        modelUsed
       });
     } catch (error: any) {
       console.error("Gemini Translation API Error:", error);
       const errStr = error?.message || "";
       if (errStr.includes("high demand") || error.status === 503) {
-        return res.status(422).json({
-          error: "Gemini models are experiencing high traffic. Please retry in a few moments."
+        return res.status(503).json({
+          error: "Translation service is experiencing high traffic. Please retry in a few moments."
         });
       }
-      if (error.status === 429 || errStr.includes('429') || errStr.includes('Rate limit exceeded')) {
-        return res.status(429).json({ error: "AI daily quota reached. Please try again tomorrow or upgrade your plan." });
+      if (error.status === 429 || errStr.includes('429') || errStr.includes('Rate limit exceeded') || errStr.includes('RESOURCE_EXHAUSTED')) {
+        return res.status(429).json({ error: "Translation quota reached. Please try again shortly." });
       }
-      res.status(422).json({ error: error?.message || "Failed to translate text" });
+      if (error.status === 401 || error.status === 403 || errStr.includes('API key')) {
+        return res.status(502).json({ error: "Translation API authentication failed. Please check server API key configuration." });
+      }
+      res.status(502).json({ error: error?.message || "Failed to translate text via AI translation service." });
     }
   });
 
@@ -765,6 +797,8 @@ Do not wrap in markdown quotes or preamble. Provide only the JSON object.`;
         legacyBaselineSizes: body.legacyBaselineSizes,
         legacyNextResetAt: typeof body.legacyNextResetAt === "string" ? body.legacyNextResetAt : null,
         legacyLastResetAt: typeof body.legacyLastResetAt === "string" ? body.legacyLastResetAt : null,
+        legacyCycleStartAt: typeof body.legacyCycleStartAt === "string" ? body.legacyCycleStartAt : null,
+        legacyLastResetCycleId: typeof body.legacyLastResetCycleId === "string" ? body.legacyLastResetCycleId : null,
         legacyAiPromptsUsed: typeof body.legacyAiPromptsUsed === "number" ? body.legacyAiPromptsUsed : undefined,
         legacyAiImagesUsed: typeof body.legacyAiImagesUsed === "number" ? body.legacyAiImagesUsed : undefined
       });
@@ -772,6 +806,22 @@ Do not wrap in markdown quotes or preamble. Provide only the JSON object.`;
     } catch (err: any) {
       console.error("[Quota API] POST /api/quota/sync error:", err);
       res.status(500).json({ error: err?.message || "Failed to sync quota state." });
+    }
+  });
+
+  // Explicit retry endpoint when an automatic reset encountered a transient error
+  app.post("/api/quota/retry-reset", requireFirebaseAuth, (req, res) => {
+    try {
+      const { uid, email } = (req as any).authUser;
+      quotaService.getStatus(uid, { email });
+      const result = quotaService.processDueResetForUser(uid, new Date());
+      if (result.error) {
+        return res.status(500).json({ error: result.error, status: result.status });
+      }
+      res.json({ didReset: result.didReset, status: result.status });
+    } catch (err: any) {
+      console.error("[Quota API] POST /api/quota/retry-reset error:", err);
+      res.status(500).json({ error: err?.message || "Failed to retry monthly quota reset." });
     }
   });
 
@@ -850,6 +900,100 @@ Do not wrap in markdown quotes or preamble. Provide only the JSON object.`;
       unsubscribe();
       res.end();
     });
+  });
+
+  // DMM Media App (Android SDK/JDK info & non-0 KB verified downloads)
+  app.get("/api/android-app/info", async (_req, res) => {
+    try {
+      const info = await getAndroidAppInfo();
+      return res.status(200).json(info);
+    } catch (err) {
+      console.error("[android-app] info error:", err);
+      return res.status(500).json({ error: "Failed to read Android project configuration." });
+    }
+  });
+
+  app.get("/api/android-app/download-apk", (_req, res) => {
+    const { apk, reason } = resolveVerifiedApk();
+    if (!apk || apk.sizeBytes <= 0) {
+      return res.status(404).json({
+        error: "APK not available",
+        message: reason || "No non-0 KB APK binary is available yet.",
+        zeroKbBlocked: true,
+      });
+    }
+
+    res.setHeader("Content-Type", "application/vnd.android.package-archive");
+    res.setHeader("Content-Length", String(apk.sizeBytes));
+    res.setHeader("Content-Disposition", `attachment; filename="${apk.fileName}"`);
+    res.setHeader("X-Content-Type-Options", "nosniff");
+    res.setHeader("Cache-Control", "no-store");
+
+    const stream = fs.createReadStream(apk.filePath);
+    stream.on("error", (streamErr) => {
+      console.error("[android-app] apk stream error:", streamErr);
+      if (!res.headersSent) {
+        res.status(500).json({ error: "Failed to stream APK file." });
+      } else {
+        res.end();
+      }
+    });
+    stream.pipe(res);
+  });
+
+  app.get("/api/android-app/download-source", async (_req, res) => {
+    let archive: Awaited<ReturnType<typeof buildSourceZipArchive>> | null = null;
+    try {
+      archive = await buildSourceZipArchive();
+      if (!archive || archive.sizeBytes <= 0) {
+        if (archive) cleanupTempDir(archive.tempDir);
+        return res.status(500).json({ error: "Source archive was empty and blocked from download." });
+      }
+
+      const tempDir = archive.tempDir;
+      res.setHeader("Content-Type", "application/zip");
+      res.setHeader("Content-Length", String(archive.sizeBytes));
+      res.setHeader("Content-Disposition", `attachment; filename="${archive.fileName}"`);
+      res.setHeader("X-Content-Type-Options", "nosniff");
+      res.setHeader("X-Archive-File-Count", String(archive.fileCount));
+      res.setHeader("Cache-Control", "no-store");
+
+      const stream = fs.createReadStream(archive.zipPath);
+      const done = () => cleanupTempDir(tempDir);
+      stream.on("close", done);
+      stream.on("error", (streamErr) => {
+        console.error("[android-app] zip stream error:", streamErr);
+        done();
+        if (!res.headersSent) {
+          res.status(500).json({ error: "Failed to stream Android project archive." });
+        } else {
+          res.end();
+        }
+      });
+      res.on("close", done);
+      stream.pipe(res);
+    } catch (err) {
+      if (archive) cleanupTempDir(archive.tempDir);
+      console.error("[android-app] source zip error:", err);
+      return res.status(500).json({ error: "Failed to package Android project source archive." });
+    }
+  });
+
+  app.get("/api/android-app/build-workflow", async (_req, res) => {
+    try {
+      const info = await getAndroidAppInfo();
+      const yaml = getGitHubActionsWorkflowYaml(info);
+      const payload = Buffer.from(yaml, "utf-8");
+      res.setHeader("Content-Type", "text/yaml; charset=utf-8");
+      res.setHeader("Content-Length", String(payload.length));
+      res.setHeader("Content-Disposition", 'attachment; filename="build-dmm-apk.yml"');
+      res.setHeader("X-Content-Type-Options", "nosniff");
+      res.setHeader("Cache-Control", "no-store");
+      return res.status(200).send(payload);
+    } catch (err) {
+      console.error("[android-app] workflow download error:", err);
+      return res.status(500).json({ error: "Failed to generate build workflow." });
+    }
   });
 
   // Serve health check

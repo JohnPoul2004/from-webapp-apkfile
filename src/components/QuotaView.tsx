@@ -26,6 +26,7 @@ import { auth } from '../firebase';
 import { QuotaTierConfig, QuotaTierName } from '../types';
 import {
   QUOTA_TIERS,
+  QUOTA_CYCLE_ID_KEY,
   CachedAuthoritativeQuotaState,
   getQuotaResetDate,
   resetQuotaThisMonth,
@@ -34,10 +35,16 @@ import {
   getEffectiveQuotaCounts,
   getEffectiveQuotaSizes,
   getCycleAiImagesUsed,
-  getCycleAiPromptsUsed,
-  getUserTimeZone
+  getCycleAiPromptsUsed
 } from '../data/quotaTiers';
-import { fetchAuthoritativeQuotaStatus } from '../utils/quotaSyncClient';
+import {
+  QUOTA_BILLING_TIMEZONE,
+  QUOTA_RESET_SCHEDULE_LABEL
+} from '../utils/quotaBillingCycle';
+import {
+  fetchAuthoritativeQuotaStatus,
+  retryQuotaResetWithBackend
+} from '../utils/quotaSyncClient';
 import { getGeminiQuotaLimit } from './GeminiView';
 import { getGeminiImageQuotaLimit } from './GenerateAIImageView';
 import UpgradePlanButton from './UpgradePlanButton';
@@ -124,9 +131,16 @@ export const QuotaView: React.FC<QuotaViewProps> = ({
     authoritativeStatus?.aiPromptsUsed ?? getCycleAiPromptsUsed()
   );
 
-  // Refresh, History & Details Modal State
+  // Refresh, Reset Notifications, History & Details Modal State
   const [isRefreshing, setIsRefreshing] = useState(false);
+  const [isRetryingReset, setIsRetryingReset] = useState(false);
   const [refreshError, setRefreshError] = useState<string | null>(null);
+  const [resetErrorNotice, setResetErrorNotice] = useState<string | null>(null);
+  const [resetSuccessNotice, setResetSuccessNotice] = useState<{
+    cycleId: string;
+    lastResetAt: string;
+    nextResetAt: string;
+  } | null>(null);
   const [historyEntries, setHistoryEntries] = useState<QuotaHistoryEntry[]>([]);
   const [historyLoading, setHistoryLoading] = useState<boolean>(true);
   const [historyError, setHistoryError] = useState<string | null>(null);
@@ -145,6 +159,32 @@ export const QuotaView: React.FC<QuotaViewProps> = ({
     };
   }, []);
 
+  const showResetSuccessIfNew = useCallback(
+    (cycleId: string, lastResetIso: string, nextResetIso: string, forceShow = false) => {
+      try {
+        const ackKey = `dmm_quota_ack_reset_${uid}`;
+        const ackedCycle = localStorage.getItem(ackKey);
+        if (!forceShow && ackedCycle === cycleId) return;
+      } catch {}
+      setResetErrorNotice(null);
+      setResetSuccessNotice({
+        cycleId,
+        lastResetAt: lastResetIso,
+        nextResetAt: nextResetIso
+      });
+    },
+    [uid]
+  );
+
+  const dismissResetSuccess = useCallback(() => {
+    if (resetSuccessNotice?.cycleId) {
+      try {
+        localStorage.setItem(`dmm_quota_ack_reset_${uid}`, resetSuccessNotice.cycleId);
+      } catch {}
+    }
+    setResetSuccessNotice(null);
+  }, [resetSuccessNotice, uid]);
+
   // Sync local view whenever authoritativeStatus prop changes
   useEffect(() => {
     if (!authoritativeStatus) return;
@@ -158,7 +198,30 @@ export const QuotaView: React.FC<QuotaViewProps> = ({
     setMonthlyImagesUsed(authoritativeStatus.aiImagesUsed ?? getCycleAiImagesUsed());
     setMonthlyGeminiUsed(authoritativeStatus.aiPromptsUsed ?? getCycleAiPromptsUsed());
     setQuotaRev((r) => r + 1);
-  }, [authoritativeStatus]);
+
+    if (
+      authoritativeStatus.resetStatus === 'error' ||
+      authoritativeStatus.resetStatus === 'pending_retry'
+    ) {
+      setResetErrorNotice(
+        authoritativeStatus.lastError ||
+          'Automatic monthly quota reset could not complete. Retry is scheduled.'
+      );
+    } else {
+      setResetErrorNotice(null);
+      if (authoritativeStatus.lastResetAt && authoritativeStatus.lastResetCycleId) {
+        const resetAgeMs = Date.now() - new Date(authoritativeStatus.lastResetAt).getTime();
+        if (resetAgeMs >= 0 && resetAgeMs <= 24 * 60 * 60 * 1000) {
+          showResetSuccessIfNew(
+            authoritativeStatus.lastResetCycleId,
+            authoritativeStatus.lastResetAt,
+            authoritativeStatus.nextResetAt,
+            false
+          );
+        }
+      }
+    }
+  }, [authoritativeStatus, showResetSuccessIfNew]);
 
   // Automatically check and reset only AFTER initial Firestore snapshots are loaded
   useEffect(() => {
@@ -238,19 +301,28 @@ export const QuotaView: React.FC<QuotaViewProps> = ({
     };
 
     const handleResetEvent = async (e: any) => {
-      if (e?.detail?.nextResetDate) {
-        setResetDate(new Date(e.detail.nextResetDate));
-      } else {
-        setResetDate(getQuotaResetDate());
-      }
-      if (e?.detail?.lastResetDate) {
-        setLastResetDate(new Date(e.detail.lastResetDate));
-      } else {
-        setLastResetDate(getLastQuotaResetDate());
-      }
+      const nextIso = e?.detail?.nextResetDate
+        ? new Date(e.detail.nextResetDate).toISOString()
+        : getQuotaResetDate().toISOString();
+      const lastIso = e?.detail?.lastResetDate
+        ? new Date(e.detail.lastResetDate).toISOString()
+        : (getLastQuotaResetDate() || new Date()).toISOString();
+      const cycleId =
+        e?.detail?.cycleId ||
+        (() => {
+          try {
+            return localStorage.getItem(QUOTA_CYCLE_ID_KEY) || `cycle_${Date.now()}`;
+          } catch {
+            return `cycle_${Date.now()}`;
+          }
+        })();
+
+      setResetDate(new Date(nextIso));
+      setLastResetDate(new Date(lastIso));
       setMonthlyImagesUsed(0);
       setMonthlyGeminiUsed(0);
       setQuotaRev((r) => r + 1);
+      showResetSuccessIfNew(cycleId, lastIso, nextIso, true);
 
       const updated = await fetchQuotaHistory(uid);
       if (mountedRef.current) setHistoryEntries(updated);
@@ -480,7 +552,7 @@ export const QuotaView: React.FC<QuotaViewProps> = ({
       categories.forEach((cat) => {
         snapshotMap[cat.id] = { label: cat.label, used: cat.used };
       });
-      await syncQuotaSnapshotAndHistory(uid, snapshotMap);
+      await syncQuotaSnapshotAndHistory(uid, snapshotMap, authoritativeStatus?.cycleId);
       const list = await fetchQuotaHistory(uid);
       if (mountedRef.current) {
         setHistoryEntries(list);
@@ -494,11 +566,65 @@ export const QuotaView: React.FC<QuotaViewProps> = ({
         setHistoryLoading(false);
       }
     }
-  }, [uid, categories]);
+  }, [uid, categories, authoritativeStatus?.cycleId]);
 
   useEffect(() => {
     loadQuotaHistory();
   }, [loadQuotaHistory]);
+
+  const handleRetryReset = async () => {
+    if (isRetryingReset) return;
+    setIsRetryingReset(true);
+    setResetErrorNotice(null);
+    try {
+      if (auth.currentUser) {
+        const res = await retryQuotaResetWithBackend();
+        if (res.status && mountedRef.current) {
+          setResetDate(new Date(res.status.nextResetAt));
+          setLastResetDate(res.status.lastResetAt ? new Date(res.status.lastResetAt) : null);
+          setMonthlyImagesUsed(res.status.aiImagesUsed);
+          setMonthlyGeminiUsed(res.status.aiPromptsUsed);
+          setQuotaRev((r) => r + 1);
+          if (res.didReset && res.status.lastResetAt) {
+            showResetSuccessIfNew(
+              res.status.cycleId,
+              res.status.lastResetAt,
+              res.status.nextResetAt,
+              true
+            );
+          }
+        }
+      } else {
+        const didReset = checkAndAutoResetQuota(quotaCounts as any, quotaSizes as any);
+        if (didReset && mountedRef.current) {
+          const nextD = getQuotaResetDate();
+          const lastD = getLastQuotaResetDate() || new Date();
+          setResetDate(nextD);
+          setLastResetDate(lastD);
+          setMonthlyImagesUsed(0);
+          setMonthlyGeminiUsed(0);
+          setQuotaRev((r) => r + 1);
+          showResetSuccessIfNew(
+            localStorage.getItem(QUOTA_CYCLE_ID_KEY) || `cycle_${Date.now()}`,
+            lastD.toISOString(),
+            nextD.toISOString(),
+            true
+          );
+        }
+      }
+      await loadQuotaHistory();
+    } catch (err: any) {
+      if (mountedRef.current) {
+        setResetErrorNotice(
+          err?.message || 'Automatic monthly quota reset retry failed. Please try again.'
+        );
+      }
+    } finally {
+      if (mountedRef.current) {
+        setIsRetryingReset(false);
+      }
+    }
+  };
 
   const handleRefreshQuota = async () => {
     if (isRefreshing) return;
@@ -554,29 +680,58 @@ export const QuotaView: React.FC<QuotaViewProps> = ({
   const secondsLeft = Math.floor((timeDiff % (1000 * 60)) / 1000);
 
   const formattedDate = resetDate.toLocaleDateString('en-US', {
+    timeZone: QUOTA_BILLING_TIMEZONE,
     weekday: 'short',
     month: 'short',
     day: 'numeric',
     year: 'numeric'
   });
 
-  const formattedTime = resetDate.toLocaleTimeString('en-US', {
+  const formattedTime = `${resetDate.toLocaleTimeString('en-US', {
+    timeZone: QUOTA_BILLING_TIMEZONE,
     hour: '2-digit',
     minute: '2-digit',
     second: '2-digit',
     hour12: true
-  });
+  })} (${QUOTA_BILLING_TIMEZONE})`;
 
   const formattedLastReset = lastResetDate
-    ? lastResetDate.toLocaleString('en-US', {
+    ? `${lastResetDate.toLocaleString('en-US', {
+        timeZone: QUOTA_BILLING_TIMEZONE,
         month: 'short',
         day: 'numeric',
         year: 'numeric',
         hour: '2-digit',
         minute: '2-digit',
         hour12: true
-      })
+      })} PHT`
     : null;
+
+  const resetLifecycleBadge = (() => {
+    const rs = authoritativeStatus?.resetStatus || 'idle';
+    if (rs === 'error') {
+      return {
+        label: 'Reset Failed',
+        cls: 'bg-rose-100 dark:bg-rose-950/60 text-rose-800 dark:text-rose-300 border-rose-200 dark:border-rose-800/60'
+      };
+    }
+    if (rs === 'pending_retry') {
+      return {
+        label: 'Retry Scheduled',
+        cls: 'bg-amber-100 dark:bg-amber-950/60 text-amber-800 dark:text-amber-300 border-amber-200 dark:border-amber-800/60'
+      };
+    }
+    if (resetSuccessNotice) {
+      return {
+        label: 'Reset Completed',
+        cls: 'bg-emerald-50 dark:bg-emerald-950/50 text-emerald-700 dark:text-emerald-300 border-emerald-200 dark:border-emerald-800/60'
+      };
+    }
+    return {
+      label: 'Scheduled & Active',
+      cls: 'bg-[#EFF6FF] dark:bg-[#1E3A8A]/40 text-[#2563EB] dark:text-[#60A5FA] border-[#BFDBFE] dark:border-[#3B82F6]/35'
+    };
+  })();
 
   const overallBadgeClass =
     overallStatus.tone === 'red'
@@ -684,19 +839,54 @@ export const QuotaView: React.FC<QuotaViewProps> = ({
           </div>
         </div>
 
-        {/* Refresh Error Banner if any */}
-        {refreshError && (
-          <div className="p-3.5 rounded-xl bg-rose-50 dark:bg-rose-950/40 border border-rose-200 dark:border-rose-800/60 text-rose-800 dark:text-rose-200 text-xs font-semibold flex items-center justify-between gap-3">
-            <div className="flex items-center gap-2">
-              <AlertCircle size={16} className="text-rose-600 dark:text-rose-400 shrink-0" />
-              <span>{refreshError}</span>
+        {/* Automatic Monthly Reset Completed Success Notification */}
+        {resetSuccessNotice && (
+          <div
+            role="status"
+            aria-live="polite"
+            className="p-4 rounded-xl bg-emerald-50 dark:bg-emerald-950/35 border border-emerald-200 dark:border-emerald-800/60 text-emerald-900 dark:text-emerald-200 flex items-start sm:items-center justify-between gap-3"
+          >
+            <div className="flex items-start sm:items-center gap-3">
+              <div className="w-9 h-9 rounded-xl bg-emerald-100 dark:bg-emerald-900/50 text-emerald-700 dark:text-emerald-300 flex items-center justify-center shrink-0">
+                <CheckCircle2 size={19} />
+              </div>
+              <div className="space-y-0.5">
+                <div className="text-xs sm:text-sm font-extrabold">
+                  Monthly Quota Reset Completed
+                </div>
+                <p className="text-[11px] sm:text-xs text-emerald-800 dark:text-emerald-300">
+                  All category counters were reset to 0 and full monthly limits restored for your {currentConfig.name} Plan. Next reset scheduled on {formattedDate} at {formattedTime}.
+                </p>
+              </div>
             </div>
             <button
               type="button"
-              onClick={handleRefreshQuota}
-              className="px-3 py-1.5 rounded-lg bg-rose-600 hover:bg-rose-700 text-white font-bold text-xs cursor-pointer"
+              onClick={dismissResetSuccess}
+              aria-label="Dismiss reset notification"
+              className="p-1.5 rounded-lg text-emerald-700 dark:text-emerald-300 hover:bg-emerald-100 dark:hover:bg-emerald-900/40 cursor-pointer shrink-0"
             >
-              Retry
+              <X size={15} />
+            </button>
+          </div>
+        )}
+
+        {/* Refresh / Reset Error Banner if any */}
+        {(refreshError || resetErrorNotice) && (
+          <div
+            role="alert"
+            className="p-3.5 rounded-xl bg-rose-50 dark:bg-rose-950/40 border border-rose-200 dark:border-rose-800/60 text-rose-800 dark:text-rose-200 text-xs font-semibold flex items-center justify-between gap-3"
+          >
+            <div className="flex items-center gap-2">
+              <AlertCircle size={16} className="text-rose-600 dark:text-rose-400 shrink-0" />
+              <span>{resetErrorNotice || refreshError}</span>
+            </div>
+            <button
+              type="button"
+              onClick={resetErrorNotice ? handleRetryReset : handleRefreshQuota}
+              disabled={isRetryingReset || isRefreshing}
+              className="px-3 py-1.5 rounded-lg bg-rose-600 hover:bg-rose-700 text-white font-bold text-xs cursor-pointer disabled:opacity-60 shrink-0"
+            >
+              {isRetryingReset ? 'Retrying...' : 'Retry'}
             </button>
           </div>
         )}
@@ -857,17 +1047,24 @@ export const QuotaView: React.FC<QuotaViewProps> = ({
                 <Calendar size={15} />
               </div>
               <div>
-                <h3 className="text-xs sm:text-sm font-bold text-[#0F172A] dark:text-[#F8FAFC]">
-                  Reset Information
-                </h3>
+                <div className="flex items-center gap-2 flex-wrap">
+                  <h3 className="text-xs sm:text-sm font-bold text-[#0F172A] dark:text-[#F8FAFC]">
+                    Reset Information
+                  </h3>
+                  <span
+                    className={`inline-flex items-center px-2 py-0.5 rounded-lg border text-[10px] font-bold ${resetLifecycleBadge.cls}`}
+                  >
+                    {resetLifecycleBadge.label}
+                  </span>
+                </div>
                 <p className="text-[11px] text-[#64748B] dark:text-[#94A3B8]">
-                  Automated monthly billing cycle tracking ({authoritativeStatus?.timeZone || getUserTimeZone()})
+                  Automated monthly billing cycle tracking ({QUOTA_BILLING_TIMEZONE})
                 </p>
               </div>
             </div>
             <div className="inline-flex items-center gap-1.5 text-xs font-semibold text-[#2563EB] dark:text-[#60A5FA] self-start sm:self-auto">
               <Clock size={13} />
-              <span>{authoritativeStatus?.resetScheduleLabel || 'Recurring Monthly Cycle'}</span>
+              <span>{authoritativeStatus?.resetScheduleLabel || QUOTA_RESET_SCHEDULE_LABEL}</span>
             </div>
           </div>
 
@@ -877,16 +1074,19 @@ export const QuotaView: React.FC<QuotaViewProps> = ({
               <div className="flex items-center gap-2">
                 <AlertCircle size={15} className="shrink-0" />
                 <span>
-                  Automatic quota reset retry scheduled
+                  {authoritativeStatus.resetStatus === 'error'
+                    ? 'Automatic quota reset failed'
+                    : 'Automatic quota reset retry scheduled'}
                   {authoritativeStatus.lastError ? `: ${authoritativeStatus.lastError}` : '.'}
                 </span>
               </div>
               <button
                 type="button"
-                onClick={handleRefreshQuota}
-                className="px-2.5 py-1 rounded-lg bg-amber-600 hover:bg-amber-700 text-white font-bold text-[11px] cursor-pointer shrink-0"
+                onClick={handleRetryReset}
+                disabled={isRetryingReset}
+                className="px-2.5 py-1 rounded-lg bg-amber-600 hover:bg-amber-700 text-white font-bold text-[11px] cursor-pointer shrink-0 disabled:opacity-60"
               >
-                Retry Now
+                {isRetryingReset ? 'Retrying...' : 'Retry Now'}
               </button>
             </div>
           )}
@@ -929,7 +1129,7 @@ export const QuotaView: React.FC<QuotaViewProps> = ({
                 {daysLeft}d {hoursLeft}h {minutesLeft}m {secondsLeft}s
               </p>
               <p className="text-[11px] text-[#64748B] dark:text-[#94A3B8]">
-                {authoritativeStatus?.resetScheduleLabel || 'Monthly Billing Cycle'}
+                {authoritativeStatus?.resetScheduleLabel || QUOTA_RESET_SCHEDULE_LABEL}
               </p>
             </div>
           </div>

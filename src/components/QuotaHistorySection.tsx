@@ -52,14 +52,15 @@ export const QuotaHistorySection: React.FC<QuotaHistorySectionProps> = ({
   const formatTimestamp = (iso: string) => {
     const d = new Date(iso);
     if (isNaN(d.getTime())) return '—';
-    return d.toLocaleString('en-US', {
+    return `${d.toLocaleString('en-US', {
+      timeZone: 'Asia/Manila',
       month: 'short',
       day: 'numeric',
       year: 'numeric',
       hour: '2-digit',
       minute: '2-digit',
       hour12: true
-    });
+    })} PHT`;
   };
 
   return (

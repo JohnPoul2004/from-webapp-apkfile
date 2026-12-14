@@ -59,6 +59,30 @@ export interface ZonedDateParts {
   second: number; // 0..59
 }
 
+export const QUOTA_BILLING_TIMEZONE = 'Asia/Manila';
+export const QUOTA_RESET_DAY = 8;
+export const QUOTA_RESET_HOUR = 21; // 9 PM (24-hour clock)
+export const QUOTA_RESET_MINUTE = 57; // 9:57 PM
+export const QUOTA_RESET_SECOND = 0;
+export const QUOTA_RESET_SCHEDULE_LABEL = '8th of every month at 9:57 PM (Asia/Manila)';
+
+export const MONTHLY_RESET_ANCHOR: BillingAnchor = {
+  anchorDay: QUOTA_RESET_DAY,
+  anchorHour: QUOTA_RESET_HOUR,
+  anchorMinute: QUOTA_RESET_MINUTE,
+  anchorSecond: QUOTA_RESET_SECOND,
+  timeZone: QUOTA_BILLING_TIMEZONE
+};
+
+export interface BillingCycleWindow {
+  cycleId: string;
+  cycleStartAt: Date;
+  nextResetAt: Date;
+  anchor: BillingAnchor;
+  timeZone: string;
+  scheduleLabel: string;
+}
+
 export function normalizeQuotaTierName(input: unknown): QuotaTierName {
   if (typeof input === 'string') {
     const trimmed = input.trim();
@@ -230,6 +254,53 @@ export function subtractOneBillingMonth(boundaryUtc: Date, anchor: BillingAnchor
     anchor.anchorMinute,
     anchor.anchorSecond,
     safeTz
+  );
+}
+
+/**
+ * Returns the active monthly billing cycle window for `nowDate` using the canonical
+ * schedule: 8th day of every month at 9:57 PM (21:57:00) in Asia/Manila.
+ */
+export function getMonthlyManilaCycleWindow(nowDate: Date = new Date()): BillingCycleWindow {
+  const manilaParts = extractZonedParts(nowDate, QUOTA_BILLING_TIMEZONE);
+  const thisMonthBoundary = zonedWallTimeToUtc(
+    manilaParts.year,
+    manilaParts.month,
+    QUOTA_RESET_DAY,
+    QUOTA_RESET_HOUR,
+    QUOTA_RESET_MINUTE,
+    QUOTA_RESET_SECOND,
+    QUOTA_BILLING_TIMEZONE
+  );
+
+  const cycleStartAt =
+    nowDate.getTime() < thisMonthBoundary.getTime()
+      ? subtractOneBillingMonth(thisMonthBoundary, MONTHLY_RESET_ANCHOR)
+      : thisMonthBoundary;
+
+  const nextResetAt =
+    nowDate.getTime() < thisMonthBoundary.getTime()
+      ? thisMonthBoundary
+      : addOneBillingMonth(thisMonthBoundary, MONTHLY_RESET_ANCHOR);
+
+  return {
+    cycleId: buildCycleId(cycleStartAt, QUOTA_BILLING_TIMEZONE),
+    cycleStartAt,
+    nextResetAt,
+    anchor: MONTHLY_RESET_ANCHOR,
+    timeZone: QUOTA_BILLING_TIMEZONE,
+    scheduleLabel: QUOTA_RESET_SCHEDULE_LABEL
+  };
+}
+
+export function isAlignedToMonthlyManilaSchedule(date: Date | null | undefined): boolean {
+  if (!date || isNaN(date.getTime())) return false;
+  const parts = extractZonedParts(date, QUOTA_BILLING_TIMEZONE);
+  return (
+    parts.day === QUOTA_RESET_DAY &&
+    parts.hour === QUOTA_RESET_HOUR &&
+    parts.minute === QUOTA_RESET_MINUTE &&
+    parts.second === QUOTA_RESET_SECOND
   );
 }
 

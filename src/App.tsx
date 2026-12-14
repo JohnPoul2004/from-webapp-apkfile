@@ -129,9 +129,10 @@ import {
   checkAndAutoResetQuota,
   getEffectiveQuotaCounts,
   readCachedAuthoritativeQuotaState,
+  hydrateLocalQuotaFromFirestore,
   CachedAuthoritativeQuotaState
 } from './data/quotaTiers';
-import { sumQuotaMap } from './utils/quotaBillingCycle';
+import { QUOTA_BILLING_TIMEZONE, sumQuotaMap } from './utils/quotaBillingCycle';
 import {
   syncQuotaWithBackend,
   updatePlanWithBackend,
@@ -198,6 +199,7 @@ import { GeminiView } from './components/GeminiView';
 import { GenerateAIImageView } from './components/GenerateAIImageView';
 import { GamesView } from './components/GamesView';
 import { TimerView } from './components/TimerView';
+import { DmmMediaAppView } from './components/DmmMediaAppView';
 import { NewsRtmpEndpointsView } from './components/NewsRtmpEndpointsView';
 import HomeView, { HomeCategoryKey } from './components/home/HomeView';
 import { SettingsView } from './components/SettingsView';
@@ -2535,18 +2537,20 @@ export default function App() {
         ? new Date(authoritativeQuotaStatus.nextResetAt)
         : getQuotaResetDate();
       const formattedDate = resetDate.toLocaleDateString('en-US', {
+        timeZone: QUOTA_BILLING_TIMEZONE,
         weekday: 'short',
         month: 'short',
         day: 'numeric',
         year: 'numeric'
       });
       const formattedTime = resetDate.toLocaleTimeString('en-US', {
+        timeZone: QUOTA_BILLING_TIMEZONE,
         hour: '2-digit',
         minute: '2-digit',
         second: '2-digit',
         hour12: true
       });
-      setActionNotice(`Quota Limit Exceeded. Please upgrade your plan or wait for the automatic monthly quota reset on ${formattedDate} at ${formattedTime}.`);
+      setActionNotice(`Quota Limit Exceeded. Please upgrade your plan or wait for the automatic monthly quota reset on ${formattedDate} at ${formattedTime} (Asia/Manila).`);
       return;
     }
     setActiveModal({ type: 'create', item: getItemLabel(activeSubTab) });
@@ -3996,6 +4000,17 @@ export default function App() {
                 localStorage.setItem('dmm_active_quota_tier', data.activeQuotaTier);
               } catch (_) {}
             }
+
+            const hydrated = hydrateLocalQuotaFromFirestore(user.uid, data);
+            if (hydrated) {
+              setAuthoritativeQuotaStatus((prev) => {
+                if (!prev || prev.uid !== user.uid) return hydrated;
+                const prevTs = new Date(prev.updatedAt).getTime();
+                const hydTs = new Date(hydrated.updatedAt).getTime();
+                return !isNaN(hydTs) && (isNaN(prevTs) || hydTs > prevTs) ? hydrated : prev;
+              });
+              setQuotaStateRevision((r) => r + 1);
+            }
           } else {
             setCurrentUserProfile({
               fullName: user.displayName || '',
@@ -4228,7 +4243,7 @@ export default function App() {
     }
 
     // Show tabs and buttons ONLY in Entertainment, Replay, Coding, News and other media categories
-    const showSubTabsAndButtons = !['Home', 'Pages', 'Events', 'Quota', 'Upgrade', 'Settings', 'Activity Log', 'Help', 'About', 'Terms of Service', 'Privacy Policy', 'Community Standards', 'TV Schedule', 'Weather', 'Catch Now', 'Gemini', 'Generate AI Image', 'Livestream News RTMP', 'Livestream', 'News RTMP', 'Games', 'Timer', 'Tags'].includes(activeSection);
+    const showSubTabsAndButtons = !['Home', 'Pages', 'Events', 'Quota', 'Upgrade', 'Settings', 'Activity Log', 'Help', 'About', 'Terms of Service', 'Privacy Policy', 'Community Standards', 'TV Schedule', 'Weather', 'Catch Now', 'Gemini', 'Generate AI Image', 'Livestream News RTMP', 'Livestream', 'News RTMP', 'Games', 'Timer', 'DMM Media App', 'Tags'].includes(activeSection);
     const currentItemLabel = getItemLabel(activeSubTab);
     const activeTabDisplayLabel = activeSubTab === 'Quizzes' ? 'Quiz' : activeSubTab;
     const activeNavigationTabs: NavigationTabItem<SubTab>[] =
@@ -5022,7 +5037,7 @@ export default function App() {
                         'Activity Log', 'Help', 'About', 'Terms of Service', 'Privacy Policy',
                         'Community Standards', 'TV Schedule', 'Weather', 'Catch Now', 'Gemini',
                         'Generate AI Image', 'Livestream News RTMP', 'Livestream', 'News RTMP',
-                        'Games', 'Timer', 'Tags'
+                        'Games', 'Timer', 'DMM Media App', 'Tags'
                       ];
                       const subTabMap: Record<HomeCategoryKey, SubTab> = {
                         videos: 'Videos',
@@ -5375,6 +5390,9 @@ export default function App() {
                 )}
                 {activeSection === 'Timer' && (
                   <TimerView />
+                )}
+                {activeSection === 'DMM Media App' && (
+                  <DmmMediaAppView />
                 )}
                 {activeSection === 'Archives' && (
                   tabItems.length === 0 ? (

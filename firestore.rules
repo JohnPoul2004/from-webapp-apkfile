@@ -25,6 +25,42 @@ service cloud.firestore {
         .hasOnly(['likesCount', 'likedUsers', 'reactions', 'reactionCounts', 'updatedAt']);
     }
 
+    function isValidCatchNowId(id) {
+      return id is string && id.size() > 0 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function isValidCatchNowStory(data, userId, storyId) {
+      return data.keys().hasAll([
+          'id', 'userId', 'title', 'storyAlternateEnabled',
+          'scheduledDate', 'status', 'options', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'id', 'userId', 'authorName', 'authorEmail', 'title',
+          'story', 'storyAlternate', 'storyAlternateEnabled',
+          'storyTranslations', 'date', 'scheduledDate', 'time',
+          'status', 'category', 'coverPhoto', 'options',
+          'likes', 'isDeleted', 'createdAt', 'updatedAt'
+        ])
+        && data.id is string && data.id == storyId && data.id.size() <= 128
+        && data.userId is string && data.userId == userId && data.userId == request.auth.uid
+        && data.title is string && data.title.size() > 0 && data.title.size() <= 100
+        && (!('story' in data) || (data.story is string && data.story.size() <= 10000))
+        && (!('storyAlternate' in data) || (data.storyAlternate is string && data.storyAlternate.size() <= 10000))
+        && data.storyAlternateEnabled is bool
+        && data.scheduledDate is string && data.scheduledDate.matches('^\\d{4}-\\d{2}-\\d{2}$')
+        && (!('date' in data) || (data.date is string && data.date.matches('^\\d{4}-\\d{2}-\\d{2}$')))
+        && data.status in ['draft', 'published', 'scheduled']
+        && data.options is list && data.options.size() <= 50
+        && (!('storyTranslations' in data) || (data.storyTranslations is list && data.storyTranslations.size() <= 25))
+        && (!('authorName' in data) || (data.authorName is string && data.authorName.size() <= 120))
+        && (!('authorEmail' in data) || (data.authorEmail is string && data.authorEmail.size() <= 200))
+        && (!('category' in data) || (data.category is string && data.category.size() <= 80))
+        && (!('coverPhoto' in data) || (data.coverPhoto is string && data.coverPhoto.size() <= 1000))
+        && (!('time' in data) || (data.time is string && data.time.size() <= 20))
+        && (!('likes' in data) || (data.likes is number && data.likes >= 0))
+        && (!('isDeleted' in data) || data.isDeleted is bool);
+    }
+
     // User profile document
     match /users/{userId} {
       allow read: if isSignedIn();
@@ -52,13 +88,37 @@ service cloud.firestore {
         }
       }
 
+      // Catch Now Stories (strict owner isolation + schema & timestamp enforcement)
+      match /catch_now/{storyId} {
+        allow get: if isOwner(userId) && isValidCatchNowId(storyId);
+        allow list: if isOwner(userId) && resource.data.userId == request.auth.uid;
+        allow create: if isOwner(userId)
+          && isValidCatchNowId(storyId)
+          && isValidCatchNowStory(request.resource.data, userId, storyId)
+          && ('createdAt' in request.resource.data)
+          && request.resource.data.createdAt == request.time
+          && request.resource.data.updatedAt == request.time;
+        allow update: if isOwner(userId)
+          && isValidCatchNowId(storyId)
+          && isValidCatchNowStory(request.resource.data, userId, storyId)
+          && request.resource.data.userId == resource.data.userId
+          && request.resource.data.createdAt == resource.data.createdAt
+          && request.resource.data.updatedAt == request.time;
+        allow delete: if isOwner(userId) && isValidCatchNowId(storyId);
+      }
+
+      // Quota Reset & Usage Audit History (owner-only)
+      match /quota_history/{entryId} {
+        allow read, write: if isOwner(userId);
+      }
+
       // Other subcollections (videos, showbizNews, polls, quiz, pages, events, products, etc.)
       match /{subcollection}/{docId} {
-        allow read, write: if isSignedIn();
+        allow read, write: if subcollection != 'catch_now' && subcollection != 'quota_history' && isSignedIn();
 
         // Comments subcollection
         match /comments/{commentId} {
-          allow read, write: if isSignedIn();
+          allow read, write: if subcollection != 'catch_now' && subcollection != 'quota_history' && isSignedIn();
         }
       }
     }

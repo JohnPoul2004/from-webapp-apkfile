@@ -13,14 +13,30 @@
         "quotaCycleId": { "type": "string", "description": "Current billing cycle identifier" },
         "quotaCycleStartAt": { "type": "string", "format": "date-time", "description": "Current billing cycle start timestamp" },
         "quotaLastResetAt": { "type": "string", "format": "date-time", "description": "Most recent automatic or manual monthly quota reset timestamp" },
-        "quotaNextResetAt": { "type": "string", "format": "date-time", "description": "Next scheduled automatic monthly quota reset timestamp" },
+        "quotaLastResetCycleId": { "type": "string", "description": "Billing cycle identifier of the most recent completed reset" },
+        "quotaNextResetAt": { "type": "string", "format": "date-time", "description": "Next scheduled automatic monthly quota reset timestamp (8th of month 9:57 PM Asia/Manila)" },
         "quotaUsed": { "type": "number", "description": "Used item quota in the active billing cycle" },
         "quotaLimit": { "type": "number", "description": "Total item quota limit for the active subscription plan" },
         "quotaRemaining": { "type": "number", "description": "Remaining item quota in the active billing cycle" },
         "quotaUsagePercent": { "type": "number", "description": "Quota usage percentage in the active billing cycle" },
         "quotaStatus": { "type": "string", "description": "Calculated quota status (Available, Almost Reached, Limit Reached, Exceeded)" },
-        "quotaTimeZone": { "type": "string", "description": "User IANA time zone for billing cycle reset accuracy" },
+        "quotaTimeZone": { "type": "string", "description": "IANA time zone for billing cycle reset accuracy (Asia/Manila)" },
         "quotaResetSchedule": { "type": "string", "description": "Human-readable monthly reset schedule" },
+        "quotaResetStatus": { "type": "string", "enum": ["idle", "pending_retry", "error"], "description": "Current automatic reset scheduler status" },
+        "quotaRetryCount": { "type": "number", "description": "Number of reset retry attempts if failed" },
+        "quotaLastError": { "type": "string", "description": "Last automatic reset error message if any" },
+        "quotaStorageUsedBytes": { "type": "number", "description": "Used storage bytes in the active billing cycle" },
+        "quotaStorageLimitBytes": { "type": "number", "description": "Storage byte limit for the active subscription plan" },
+        "quotaStoragePercent": { "type": "number", "description": "Storage utilization percentage" },
+        "quotaBaselineCounts": { "type": "object", "description": "Per-category snapshot baseline counts captured at cycle reset" },
+        "quotaBaselineSizes": { "type": "object", "description": "Per-category snapshot baseline storage bytes captured at cycle reset" },
+        "quotaCategoryUsage": { "type": "object", "description": "Per-category limit, used, and remaining quota breakdown" },
+        "quotaLimits": { "type": "object", "description": "Active plan monthly item, storage, AI, and category limits" },
+        "quotaAiPromptsUsed": { "type": "number", "description": "Gemini AI prompts used in the active billing cycle" },
+        "quotaAiPromptsLimit": { "type": "number", "description": "Gemini AI prompt limit for the active plan" },
+        "quotaAiImagesUsed": { "type": "number", "description": "Image generation tokens used in the active billing cycle" },
+        "quotaAiImagesLimit": { "type": "number", "description": "Image generation token limit for the active plan" },
+        "quotaUpdatedAt": { "type": "string", "format": "date-time", "description": "Timestamp of last authoritative quota update" },
         "createdAt": { "type": "string", "format": "date-time", "description": "Creation timestamp" }
       },
       "required": ["fullName", "username", "email"]
@@ -191,10 +207,38 @@
         "category": { "type": "string", "description": "Quota category or Monthly Reset label" },
         "previousUsage": { "type": "number", "description": "Usage before reset or update" },
         "currentUsage": { "type": "number", "description": "Usage after reset or update" },
-        "resetType": { "type": "string", "enum": ["Auto", "Manual"], "description": "Whether reset was triggered automatically or manually" },
+        "resetType": { "type": "string", "enum": ["Usage Update", "Auto Monthly Reset", "Manual Reset"], "description": "Whether entry is a usage snapshot or an automatic/manual cycle reset" },
         "isReset": { "type": "boolean", "description": "True when entry represents a cycle reset" }
       },
       "required": ["timestamp", "category", "previousUsage", "currentUsage", "resetType"]
+    },
+    "CatchNowStory": {
+      "title": "CatchNowStory",
+      "description": "Catch Now broadcast story with alternate narrative, scheduled date, story translations, and structured options with Gong triggers",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "description": "Unique story identifier" },
+        "userId": { "type": "string", "description": "Authenticated creator UID" },
+        "authorName": { "type": "string", "description": "Creator display name" },
+        "authorEmail": { "type": "string", "format": "email", "description": "Creator email address" },
+        "title": { "type": "string", "maxLength": 100, "description": "Required story title (max 100 characters)" },
+        "story": { "type": "string", "description": "Alternate narrative text" },
+        "storyAlternate": { "type": "string", "description": "Alternate narrative text" },
+        "storyAlternateEnabled": { "type": "boolean", "description": "Whether story alternate narrative is enabled" },
+        "storyTranslations": { "type": "array", "description": "Translated versions of story title and alternate narrative" },
+        "date": { "type": "string", "description": "Scheduled release date (YYYY-MM-DD)" },
+        "scheduledDate": { "type": "string", "description": "Scheduled release date (YYYY-MM-DD)" },
+        "time": { "type": "string", "description": "Broadcast air time" },
+        "status": { "type": "string", "enum": ["draft", "published", "scheduled"], "description": "Story lifecycle status" },
+        "category": { "type": "string", "description": "Story category" },
+        "coverPhoto": { "type": "string", "description": "Cover photo URL" },
+        "options": { "type": "array", "description": "Sequential story options with descriptions, translations, and GongMan/GongMen/GongStrike statuses" },
+        "likes": { "type": "number", "description": "Story like count" },
+        "isDeleted": { "type": "boolean", "description": "Soft-delete flag" },
+        "createdAt": { "type": "string", "format": "date-time", "description": "Creation timestamp" },
+        "updatedAt": { "type": "string", "format": "date-time", "description": "Last update timestamp" }
+      },
+      "required": ["id", "userId", "title", "storyAlternateEnabled", "scheduledDate", "status", "options"]
     }
   },
   "firestore": {
@@ -245,6 +289,10 @@
     "/users/{userId}/quota_history/{entryId}": {
       "schema": "QuotaHistoryEntry",
       "description": "Monthly quota reset audit log entries and usage snapshots"
+    },
+    "/users/{userId}/catch_now/{storyId}": {
+      "schema": "CatchNowStory",
+      "description": "User authored Catch Now stories, translations, options, and Gong notification settings"
     }
   }
 }
